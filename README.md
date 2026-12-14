@@ -66,7 +66,16 @@ Le `Procfile` lance l'API (`web`) et applique les migrations après chaque dépl
 | POST | `/production-orders` | OF chez un façonnier : composants prévus d'après la nomenclature |
 | GET | `/production-orders/:number` | OF avec le disponible chez le façonnier et les manques |
 | POST | `/production-orders/:number/send`, `/complete` | Envoi, puis clôture : sortie des composants et entrée du produit fini avec son lot, dans la même transaction |
+| GET, PUT | `/settings/permissions` | Matrice des droits de la marque (rôle × domaine : aucun, voit, modifie) |
+| GET, PUT | `/settings/members` | Membres de la marque et leurs rôles (cumul possible) |
 | POST | `/import/catalogue` | Import du classeur Excel modèle (`?dryRun=true` pour vérifier sans enregistrer) |
+
+## Droits par rôle
+
+8 domaines (ventes, prix de vente, coûts et marges, achats, fabrication, stock, factures, paramètres) et 3 niveaux.
+La matrice par défaut est posée à l'inscription ; la direction la règle, sauf pour elle-même.
+Les droits sont relus à chaque requête. Un bloc sans droit n'est pas masqué par l'écran : le serveur ne l'envoie pas.
+`GET /me` renvoie les droits et les menus à afficher. Chaque consultation des coûts est journalisée.
 
 ## Import Excel
 

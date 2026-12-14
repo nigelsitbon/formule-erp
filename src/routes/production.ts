@@ -11,8 +11,8 @@ const num = z.coerce.number();
 // quantité prévue, composants à envoyer, puis quantité réelle, lot du produit fini et lots consommés.
 // La clôture enregistre la sortie des composants ET l'entrée du produit fini dans la même transaction
 // (dans BC, la consommation était saisie en moyenne 4 jours après la sortie).
-export function registerProduction(app: FastifyInstance, { auth, ctx }: Guards) {
-  app.post('/production-orders', { preHandler: auth }, async (req, reply) => {
+export function registerProduction(app: FastifyInstance, { ctx, need }: Guards) {
+  app.post('/production-orders', { preHandler: need('edit', 'production') }, async (req, reply) => {
     const o = z.object({
       productSku: z.string(), subcontractorCode: z.string(), qty: num.positive(),
       plannedStart: z.string().date().optional(), notes: z.string().optional(),
@@ -40,7 +40,7 @@ export function registerProduction(app: FastifyInstance, { auth, ctx }: Guards) 
     return reply.code(201).send(row);
   });
 
-  app.get('/production-orders/:number', { preHandler: auth }, async (req) => {
+  app.get('/production-orders/:number', { preHandler: need('view', 'production') }, async (req) => {
     const { number } = req.params as { number: string };
     return withContext(ctx(req), async (db) => {
       const po = (await db.query(
@@ -60,7 +60,7 @@ export function registerProduction(app: FastifyInstance, { auth, ctx }: Guards) 
     });
   });
 
-  app.post('/production-orders/:number/send', { preHandler: auth }, async (req) => {
+  app.post('/production-orders/:number/send', { preHandler: need('edit', 'production') }, async (req) => {
     const { number } = req.params as { number: string };
     return withContext(ctx(req), async (db) => {
       const r = await db.query(`UPDATE production_orders SET status = 'sent' WHERE number = $1 AND status = 'draft' RETURNING number, status`, [number]);
@@ -69,7 +69,7 @@ export function registerProduction(app: FastifyInstance, { auth, ctx }: Guards) 
     });
   });
 
-  app.post('/production-orders/:number/complete', { preHandler: auth }, async (req) => {
+  app.post('/production-orders/:number/complete', { preHandler: need('edit', 'production') }, async (req) => {
     const { number } = req.params as { number: string };
     const c = z.object({
       qtyProduced: num.positive(),

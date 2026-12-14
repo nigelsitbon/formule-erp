@@ -4,10 +4,12 @@ import fastifyJwt from '@fastify/jwt';
 import { z } from 'zod';
 import { hashPassword, verifyPassword } from './auth.js';
 import { HttpError } from './errors.js';
+import { allows, loadAccess, menusFor, type Domain, type Permissions } from './permissions.js';
 import { getPool, withContext } from './db/pool.js';
 import { registerCatalogue } from './routes/catalogue.js';
 import { registerProduction } from './routes/production.js';
 import { registerImports } from './routes/imports.js';
+import { registerSettings } from './routes/settings.js';
 
 const ROLES = [
   'direction', 'commercial', 'adv', 'compta', 'marketing',
@@ -16,9 +18,16 @@ const ROLES = [
 
 interface Session { userId: string; brandId: string; roles: string[] }
 
+type Hook = (req: FastifyRequest, reply: FastifyReply) => Promise<unknown>;
 export interface Guards {
-  auth: (req: FastifyRequest, reply: FastifyReply) => Promise<unknown>;
+  auth: Hook;
   ctx: (req: FastifyRequest) => { brandId: string; userId: string };
+  // Exige au moins ce niveau sur l'un des domaines cités (le serveur refuse, pas seulement l'écran).
+  need: (level: 'view' | 'edit', ...domains: Domain[]) => Hook[];
+}
+
+declare module 'fastify' {
+  interface FastifyRequest { access?: { roles: string[]; permissions: Permissions } }
 }
 
 export { HttpError };
@@ -31,14 +40,22 @@ export function buildApp(opts: { jwtSecret: string; logger?: boolean }) {
   const app = Fastify({ logger: opts.logger ?? false });
   app.register(fastifyJwt, { secret: opts.jwtSecret, sign: { expiresIn: '12h' } });
 
+  const ctx = (req: FastifyRequest) => ({ brandId: req.user.brandId, userId: req.user.userId });
   const auth = async (req: FastifyRequest, reply: FastifyReply) => {
     try {
       await req.jwtVerify();
     } catch {
       return reply.code(401).send({ error: 'Non connecté' });
     }
+    const access = await withContext(ctx(req), (db) => loadAccess(db));
+    if (!access) return reply.code(403).send({ error: "Vous n'avez plus accès à cette marque" });
+    req.access = access;
   };
-  const ctx = (req: FastifyRequest) => ({ brandId: req.user.brandId, userId: req.user.userId });
+  const need = (level: 'view' | 'edit', ...domains: Domain[]): Hook[] => [auth, async (req, reply) => {
+    if (!domains.some((d) => allows(req.access!.permissions, d, level))) {
+      return reply.code(403).send({ error: 'Droits insuffisants' });
+    }
+  }];
 
   app.setErrorHandler((err, _req, reply) => {
     if (err instanceof HttpError) return reply.code(err.status).send({ error: err.message });
@@ -75,6 +92,7 @@ export function buildApp(opts: { jwtSecret: string; logger?: boolean }) {
       await db.query('INSERT INTO users (id, email, name, password_hash) VALUES ($1, $2, $3, $4)',
         [userId, body.email.toLowerCase(), body.name, hashPassword(body.password)]);
       await db.query(`INSERT INTO memberships (brand_id, user_id, roles) VALUES ($1, $2, '{direction}')`, [brandId, userId]);
+      await db.query('SELECT seed_default_permissions($1)', [brandId]);
       await db.query(`INSERT INTO channels (brand_id, code, name) VALUES
         ($1, 'FRANCE', 'France B2B'), ($1, 'EXPORT', 'Export distributeurs'), ($1, 'WEB', 'E-commerce')`, [brandId]);
       await db.query(`INSERT INTO audit_log (brand_id, actor_id, entity, entity_id, action) VALUES ($1, $2, 'brand', $1, 'signup')`,
@@ -103,7 +121,7 @@ export function buildApp(opts: { jwtSecret: string; logger?: boolean }) {
     withContext(ctx(req), async (db) => {
       const brand = (await db.query('SELECT id, name, slug, currency FROM brands WHERE id = $1', [req.user.brandId])).rows[0];
       const user = (await db.query('SELECT id, email, name FROM users WHERE id = $1', [req.user.userId])).rows[0];
-      return { brand, user, roles: req.user.roles };
+      return { brand, user, roles: req.access!.roles, permissions: req.access!.permissions, menus: menusFor(req.access!.permissions) };
     }));
 
   // ---------------------------------------------------------------- Produits
@@ -124,7 +142,7 @@ export function buildApp(opts: { jwtSecret: string; logger?: boolean }) {
       (await db.query(`SELECT id, sku, name, kind, ean, range_name, volume, volume_unit, list_price, lot_tracked, active
                        FROM products ORDER BY sku`)).rows));
 
-  app.post('/products', { preHandler: auth }, async (req, reply) => {
+  app.post('/products', { preHandler: need('edit', 'production') }, async (req, reply) => {
     const p = productSchema.parse(req.body);
     const row = await withContext(ctx(req), async (db) => {
       const r = (await db.query(
@@ -149,12 +167,12 @@ export function buildApp(opts: { jwtSecret: string; logger?: boolean }) {
     email: z.string().email().optional(),
   });
 
-  app.get('/parties', { preHandler: auth }, async (req) =>
+  app.get('/parties', { preHandler: need('view', 'sales', 'purchasing', 'production') }, async (req) =>
     withContext(ctx(req), async (db) =>
       (await db.query(`SELECT p.id, p.code, p.name, p.roles, p.country, p.currency, c.code AS channel
                        FROM parties p LEFT JOIN channels c ON c.id = p.channel_id ORDER BY p.code`)).rows));
 
-  app.post('/parties', { preHandler: auth }, async (req, reply) => {
+  app.post('/parties', { preHandler: need('edit', 'sales', 'purchasing') }, async (req, reply) => {
     const p = partySchema.parse(req.body);
     const row = await withContext(ctx(req), async (db) =>
       (await db.query(
@@ -166,9 +184,10 @@ export function buildApp(opts: { jwtSecret: string; logger?: boolean }) {
     return reply.code(201).send(row);
   });
 
-  registerCatalogue(app, { auth, ctx });
-  registerProduction(app, { auth, ctx });
-  registerImports(app, { auth, ctx });
+  registerCatalogue(app, { auth, ctx, need });
+  registerProduction(app, { auth, ctx, need });
+  registerImports(app, { auth, ctx, need });
+  registerSettings(app, { auth, ctx, need });
 
   return app;
 }

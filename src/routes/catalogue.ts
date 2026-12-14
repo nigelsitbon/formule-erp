@@ -3,6 +3,7 @@ import type pg from 'pg';
 import { z } from 'zod';
 import type { Guards } from '../app.js';
 import { HttpError } from '../errors.js';
+import { allows } from '../permissions.js';
 import { withContext } from '../db/pool.js';
 
 // Résolutions par code métier : l'utilisateur parle en SKU et en codes, jamais en identifiants.
@@ -104,23 +105,23 @@ export async function setChannelPrice(db: pg.PoolClient, channelCode: string, sk
     [await channelId(db, channelCode), await productId(db, sku), unitPrice, validFrom ?? null]);
 }
 
-export function registerCatalogue(app: FastifyInstance, { auth, ctx }: Guards) {
+export function registerCatalogue(app: FastifyInstance, { auth, ctx, need }: Guards) {
   app.get('/channels', { preHandler: auth }, async (req) =>
     withContext(ctx(req), async (db) => (await db.query('SELECT id, code, name FROM channels ORDER BY code')).rows));
 
-  app.post('/channels', { preHandler: auth }, async (req, reply) => {
+  app.post('/channels', { preHandler: need('edit', 'settings') }, async (req, reply) => {
     const c = z.object({ code: z.string().regex(/^[A-Z0-9_-]{2,20}$/), name: z.string().min(1) }).parse(req.body);
     const row = await withContext(ctx(req), async (db) =>
       (await db.query('INSERT INTO channels (brand_id, code, name) VALUES (app_brand(), $1, $2) RETURNING id, code, name', [c.code, c.name])).rows[0]);
     return reply.code(201).send(row);
   });
 
-  app.get('/locations', { preHandler: auth }, async (req) =>
+  app.get('/locations', { preHandler: need('view', 'stock', 'production') }, async (req) =>
     withContext(ctx(req), async (db) =>
       (await db.query(`SELECT l.id, l.code, l.name, l.kind, p.code AS party FROM locations l
                        LEFT JOIN parties p ON p.id = l.party_id ORDER BY l.code`)).rows));
 
-  app.post('/locations', { preHandler: auth }, async (req, reply) => {
+  app.post('/locations', { preHandler: need('edit', 'stock', 'settings') }, async (req, reply) => {
     const l = z.object({
       code: z.string().min(1), name: z.string().min(1),
       kind: z.enum(['warehouse', 'subcontractor', 'consignment', 'defective', 'transit', 'store', 'web']),
@@ -132,18 +133,18 @@ export function registerCatalogue(app: FastifyInstance, { auth, ctx }: Guards) {
     return reply.code(201).send(row);
   });
 
-  app.post('/products/:sku/suppliers', { preHandler: auth }, async (req, reply) => {
+  app.post('/products/:sku/suppliers', { preHandler: need('edit', 'purchasing') }, async (req, reply) => {
     const { sku } = req.params as { sku: string };
     const s = supplierSchema.parse(req.body);
     return reply.code(201).send(await withContext(ctx(req), (db) => addSupplier(db, sku, s)));
   });
 
-  app.post('/boms', { preHandler: auth }, async (req, reply) => {
+  app.post('/boms', { preHandler: need('edit', 'production') }, async (req, reply) => {
     const b = bomSchema.parse(req.body);
     return reply.code(201).send(await withContext(ctx(req), (db) => upsertBom(db, b)));
   });
 
-  app.put('/channel-prices', { preHandler: auth }, async (req, reply) => {
+  app.put('/channel-prices', { preHandler: need('edit', 'sale_prices') }, async (req, reply) => {
     const p = z.object({ channelCode: z.string(), productSku: z.string(), unitPrice: num.nonnegative(),
       validFrom: z.string().date().optional() }).parse(req.body);
     await withContext(ctx(req), (db) => setChannelPrice(db, p.channelCode, p.productSku, p.unitPrice, p.validFrom));
@@ -158,10 +159,15 @@ export function registerCatalogue(app: FastifyInstance, { auth, ctx }: Guards) {
       const product = (await db.query(
         `SELECT id, sku, name, kind, ean, range_name, volume, volume_unit, unit, lot_tracked, active FROM products WHERE sku = $1`, [sku])).rows[0];
       if (!product) throw new HttpError(404, `Produit inconnu : ${sku}`);
-      const suppliers = (await db.query(
+      // Chaque bloc n'est lu que si le rôle y a droit : un champ masqué n'existe pas dans la réponse.
+      const p = req.access!.permissions;
+      const seeCosts = allows(p, 'costs', 'view');
+      const seeBuying = seeCosts || allows(p, 'purchasing', 'view');
+      const seeComposition = seeCosts || allows(p, 'production', 'view');
+      const suppliers = !seeBuying ? undefined : (await db.query(
         `SELECT v.code AS vendor, v.name AS vendor_name, ps.vendor_ref, ps.unit_price, ps.moq, ps.packaging, ps.is_default
          FROM product_suppliers ps JOIN parties v ON v.id = ps.vendor_id WHERE ps.product_id = $1 ORDER BY ps.is_default DESC`, [product.id])).rows;
-      const boms = (await db.query(
+      const boms = !seeComposition ? undefined : (await db.query(
         `SELECT b.id, b.version, b.name, s.code AS subcontractor, b.processing_cost,
                 ROUND(c.components_cost, 4) AS components_cost, ROUND(c.unit_cost, 4) AS unit_cost, c.missing_prices,
                 (SELECT json_agg(json_build_object('sku', p.sku, 'name', p.name, 'qty', l.qty, 'unit', l.unit,
@@ -170,22 +176,28 @@ export function registerCatalogue(app: FastifyInstance, { auth, ctx }: Guards) {
                    LEFT JOIN product_suppliers ps ON ps.product_id = p.id AND ps.is_default
                   WHERE l.bom_id = b.id) AS lines
          FROM boms b JOIN bom_costs c ON c.bom_id = b.id LEFT JOIN parties s ON s.id = b.subcontractor_id
-         WHERE b.product_id = $1 AND b.active ORDER BY s.code`, [product.id])).rows;
-      const refCost = boms.length ? Math.min(...boms.map((b) => Number(b.unit_cost))) : null;
-      const prices = (await db.query(
+         WHERE b.product_id = $1 AND b.active ORDER BY s.code`, [product.id])).rows
+        .map(({ processing_cost, components_cost, unit_cost, missing_prices, lines, ...b }) => seeCosts
+          ? { ...b, processing_cost, components_cost, unit_cost, missing_prices, lines }
+          : { ...b, lines: (lines ?? []).map(({ unitPrice, ...l }: { unitPrice: unknown }) => (seeBuying ? { ...l, unitPrice } : l)) });
+      const refCost = seeCosts && boms?.length ? Math.min(...boms.map((b) => Number((b as { unit_cost: string }).unit_cost))) : null;
+      const prices = !allows(p, 'sale_prices', 'view') ? undefined : (await db.query(
         `SELECT DISTINCT ON (c.code) c.code AS channel, cp.unit_price, cp.valid_from
          FROM channel_prices cp JOIN channels c ON c.id = cp.channel_id
          WHERE cp.product_id = $1 AND cp.valid_from <= CURRENT_DATE ORDER BY c.code, cp.valid_from DESC`, [product.id])).rows
-        .map((p) => ({ ...p, ratio: refCost ? Math.round((Number(p.unit_price) / refCost) * 100) / 100 : null }));
-      const stock = (await db.query(
+        .map((x) => (seeCosts ? { ...x, ratio: refCost ? Math.round((Number(x.unit_price) / refCost) * 100) / 100 : null } : x));
+      const stock = !allows(p, 'stock', 'view') ? undefined : (await db.query(
         `SELECT l.code AS location, lo.code AS lot, s.qty FROM stock_levels s JOIN locations l ON l.id = s.location_id
          LEFT JOIN lots lo ON lo.id = s.lot_id WHERE s.product_id = $1 AND s.qty <> 0 ORDER BY l.code, lo.code`, [product.id])).rows;
+      if (seeCosts) {
+        await db.query(`INSERT INTO audit_log (brand_id, actor_id, entity, entity_id, action) VALUES (app_brand(), app_user(), 'product', $1, 'view_costs')`, [product.id]);
+      }
       return { product, suppliers, boms, prices, stock };
     });
   });
 
   // Stock par emplacement (façonniers compris) et par lot
-  app.get('/stock', { preHandler: auth }, async (req) => {
+  app.get('/stock', { preHandler: need('view', 'stock') }, async (req) => {
     const q = z.object({ location: z.string().optional(), sku: z.string().optional() }).parse(req.query);
     return withContext(ctx(req), async (db) =>
       (await db.query(
@@ -197,7 +209,7 @@ export function registerCatalogue(app: FastifyInstance, { auth, ctx }: Guards) {
   });
 
   // Ajustement de stock (inventaire, stock de départ) : la raison est obligatoire, la base le vérifie aussi.
-  app.post('/stock/adjustments', { preHandler: auth }, async (req, reply) => {
+  app.post('/stock/adjustments', { preHandler: need('edit', 'stock') }, async (req, reply) => {
     const a = z.object({ sku: z.string(), locationCode: z.string(), qty: num.refine((x) => x !== 0),
       lotCode: z.string().optional(), reason: z.string().min(3) }).parse(req.body);
     await withContext(ctx(req), async (db) => {

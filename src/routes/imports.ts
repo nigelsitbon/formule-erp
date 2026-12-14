@@ -14,11 +14,11 @@ class Rollback extends Error {
 // POST /import/catalogue avec le fichier .xlsx en corps de requête.
 // ?dryRun=true : on vérifie tout et on renvoie le rapport sans rien enregistrer.
 // Une seule ligne en erreur et rien n'est enregistré : le rapport indique la feuille et la ligne.
-export function registerImports(app: FastifyInstance, { auth, ctx }: Guards) {
+export function registerImports(app: FastifyInstance, { ctx, need }: Guards) {
   app.addContentTypeParser([XLSX, 'application/octet-stream'], { parseAs: 'buffer', bodyLimit: 10 * 1024 * 1024 },
     (_req, body, done) => done(null, body));
 
-  app.post('/import/catalogue', { preHandler: auth }, async (req, reply) => {
+  app.post('/import/catalogue', { preHandler: need('edit', 'settings') }, async (req, reply) => {
     if (!Buffer.isBuffer(req.body)) throw new HttpError(415, 'Envoyez le classeur .xlsx en corps de requête');
     let sheets;
     try {
