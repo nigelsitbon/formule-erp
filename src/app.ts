@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import fastifyStatic from '@fastify/static';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import fastifyJwt from '@fastify/jwt';
 import { z } from 'zod';
@@ -137,10 +140,13 @@ export function buildApp(opts: { jwtSecret: string; logger?: boolean }) {
     lotTracked: z.boolean().default(true),
   });
 
-  app.get('/products', { preHandler: auth }, async (req) =>
-    withContext(ctx(req), async (db) =>
+  app.get('/products', { preHandler: auth }, async (req) => {
+    const rows = await withContext(ctx(req), async (db) =>
       (await db.query(`SELECT id, sku, name, kind, ean, range_name, volume, volume_unit, list_price, lot_tracked, active
-                       FROM products ORDER BY sku`)).rows));
+                       FROM products ORDER BY sku`)).rows);
+    // Le prix catalogue suit le domaine « prix de vente », comme sur la fiche produit.
+    return allows(req.access!.permissions, 'sale_prices', 'view') ? rows : rows.map(({ list_price, ...r }) => r);
+  });
 
   app.post('/products', { preHandler: need('edit', 'production') }, async (req, reply) => {
     const p = productSchema.parse(req.body);
@@ -188,6 +194,11 @@ export function buildApp(opts: { jwtSecret: string; logger?: boolean }) {
   registerProduction(app, { auth, ctx, need });
   registerImports(app, { auth, ctx, need });
   registerSettings(app, { auth, ctx, need });
+
+  // Écrans : le build Vite (web/dist) est servi par la même application, donc même domaine et pas de CORS.
+  // La navigation passe par l'ancre (#/catalogue), le serveur n'a que index.html et les fichiers du build à servir.
+  const web = fileURLToPath(new URL('../web/dist/', import.meta.url));
+  if (existsSync(web)) app.register(fastifyStatic, { root: web, wildcard: false });
 
   return app;
 }

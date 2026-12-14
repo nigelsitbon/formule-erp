@@ -19,8 +19,11 @@ Phase 0 (ce dépôt aujourd'hui) : le socle. API TypeScript (Fastify), PostgreSQ
 npm install
 cp .env.example .env            # puis renseigner DATABASE_URL et JWT_SECRET
 npm run migrate:dev
-npm run dev
+npm run dev        # API sur le port 3000
+npm run dev:web    # écrans sur http://localhost:5173, appels relayés vers l'API
 ```
+
+En production, `npm run build` compile l'API et les écrans (`web/`, React + Vite, design system Formule) ; l'API sert les écrans à la racine du même domaine.
 
 L'application doit se connecter avec un compte PostgreSQL **non super-utilisateur** : un super-utilisateur contourne l'isolation. Un test le vérifie.
 

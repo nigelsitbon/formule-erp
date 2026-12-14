@@ -1,0 +1,121 @@
+/* Formule — généré depuis tokens.json. Gardez les deux fichiers alignés quand vous changez une valeur. */
+
+:root,
+[data-theme="light"] {
+  --ground: #f2eee8;
+  --surface: #fdfcfa;
+  --sunken: #f7f4ef;
+  --fill: #ebe5dc;
+  --fill-hover: #e1d9ce;
+  --line: #e6dfd5;
+  --line-strong: #8a8075;
+  --ink: #211c18;
+  --ink-soft: #3b332d;
+  --ink-muted: #665c52;
+  --on-ink: #fdfcfa;
+  --accent: #dca56b;
+  --accent-hover: #cf9558;
+  --on-accent: #211c18;
+  --accent-strong: #8f5426;
+  --accent-soft: #f5e9d8;
+  --deep: #4a3022;
+  --on-deep: #faf3ea;
+  --on-deep-muted: #dcc4ae;
+  --positive: #3d6630;
+  --positive-soft: #e5eedb;
+  --negative: #a5301d;
+  --negative-soft: #f9e5df;
+  --warning: #775700;
+  --warning-soft: #f7edc8;
+  --scrim: #211c1873;
+  --shadow-sm: 0 1px 2px #211c180f, 0 2px 8px #211c180a;
+  --shadow-lg: 0 2px 6px #211c180f, 0 16px 40px -8px #211c1829;
+  --focus-ring: 0 0 0 2px #fdfcfa, 0 0 0 4px #211c18;
+}
+
+[data-theme="dark"] {
+  --ground: #131110;
+  --surface: #1c1917;
+  --sunken: #24201d;
+  --fill: #2e2925;
+  --fill-hover: #3a342f;
+  --line: #322c28;
+  --line-strong: #80766c;
+  --ink: #f4efe8;
+  --ink-soft: #e0d8cd;
+  --ink-muted: #b3a89b;
+  --on-ink: #211c18;
+  --accent: #dca56b;
+  --accent-hover: #e7b783;
+  --on-accent: #211c18;
+  --accent-strong: #e0ae78;
+  --accent-soft: #33271b;
+  --deep: #5a3b2a;
+  --on-deep: #faf3ea;
+  --on-deep-muted: #e0cab5;
+  --positive: #a5cf8e;
+  --positive-soft: #1f2a18;
+  --negative: #f59b86;
+  --negative-soft: #37190f;
+  --warning: #e6c15c;
+  --warning-soft: #2e2609;
+  --scrim: #000000a6;
+  --shadow-sm: 0 1px 3px #00000099;
+  --shadow-lg: 0 16px 40px -8px #000000cc;
+  --focus-ring: 0 0 0 2px #1c1917, 0 0 0 4px #dca56b;
+}
+
+:root {
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+  --radius-xs: 6px;
+  --radius-sm: 10px;
+  --radius-md: 16px;
+  --radius-lg: 20px;
+  --radius-xl: 28px;
+  --radius-full: 9999px;
+  --control-sm: 32px;
+  --control-md: 40px;
+  --control-lg: 48px;
+  --icon-sm: 16px;
+  --icon-md: 20px;
+  --bp-compact: 720px;
+  --bp-medium: 1080px;
+  --bp-table: 600px;
+  --font-sans: "Onest", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+
+@font-face {
+  font-family: "Onest";
+  src: url("./fonts/Onest-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Geist Mono";
+  src: url("./fonts/GeistMono-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+.fm-text-display { font-family: var(--font-sans); font-size: 44px; line-height: 48px; font-weight: 500; letter-spacing: -0.025em; }
+.fm-text-title { font-family: var(--font-sans); font-size: 28px; line-height: 34px; font-weight: 600; letter-spacing: -0.02em; }
+.fm-text-heading { font-family: var(--font-sans); font-size: 20px; line-height: 28px; font-weight: 600; letter-spacing: -0.01em; }
+.fm-text-subheading { font-family: var(--font-sans); font-size: 16px; line-height: 24px; font-weight: 600; }
+.fm-text-body { font-family: var(--font-sans); font-size: 15px; line-height: 22px; font-weight: 400; }
+.fm-text-label { font-family: var(--font-sans); font-size: 14px; line-height: 20px; font-weight: 500; }
+.fm-text-caption { font-family: var(--font-sans); font-size: 13px; line-height: 18px; font-weight: 400; }
+.fm-text-metric { font-family: var(--font-sans); font-size: 34px; line-height: 40px; font-weight: 600; letter-spacing: -0.02em; }
+.fm-text-code { font-family: var(--font-mono); font-size: 13px; line-height: 20px; font-weight: 400; }
