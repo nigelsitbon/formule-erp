@@ -56,7 +56,24 @@ Le `Procfile` lance l'API (`web`) et applique les migrations après chaque dépl
 | GET | `/me` | Marque, utilisateur et rôles courants |
 | GET, POST | `/products` | Produits finis, composants, vrac |
 | GET, POST | `/parties` | Tiers : clients, distributeurs, fournisseurs, façonniers, logisticiens |
+| GET | `/products/:sku` | Fiche produit : fournisseurs, nomenclatures par façonnier avec coût de revient, prix par canal et ratio prix / coût, stock par emplacement et lot |
+| POST | `/products/:sku/suppliers` | Référence fournisseur d'un composant et son prix unitaire |
+| POST | `/boms` | Nouvelle version de nomenclature (produit + façonnier, façon, pertes) ; l'ancienne est archivée |
+| PUT | `/channel-prices` | Prix HT d'un produit sur un canal |
+| GET, POST | `/channels`, `/locations` | Canaux de vente, emplacements de stock |
+| GET | `/stock` | Stock par produit, emplacement et lot (filtres `location`, `sku`) |
+| POST | `/stock/adjustments` | Ajustement de stock, raison obligatoire |
+| POST | `/production-orders` | OF chez un façonnier : composants prévus d'après la nomenclature |
+| GET | `/production-orders/:number` | OF avec le disponible chez le façonnier et les manques |
+| POST | `/production-orders/:number/send`, `/complete` | Envoi, puis clôture : sortie des composants et entrée du produit fini avec son lot, dans la même transaction |
+| POST | `/import/catalogue` | Import du classeur Excel modèle (`?dryRun=true` pour vérifier sans enregistrer) |
+
+## Import Excel
+
+Le classeur modèle est dans `test/fixtures/modele-import-catalogue.xlsx` : feuilles Tiers, Produits, Achats,
+Nomenclatures, Prix, Stock. L'import est tout ou rien : la moindre ligne fausse et rien n'est enregistré, le rapport
+donne la feuille, la ligne et la raison. Réimporter le même fichier ne crée pas de doublon.
 
 ## Suite (phase 1)
 
-Import par fichier (produits, clients), devis et proformas, commandes avec états de ligne, envois partiels et lots servis, factures, avoirs, échéances, encaissements, tableau de bord.
+Devis et proformas, commandes avec états de ligne, envois partiels et lots servis, factures, avoirs, échéances, encaissements, tableau de bord.

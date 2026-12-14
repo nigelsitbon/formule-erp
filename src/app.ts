@@ -7,6 +7,7 @@ import { HttpError } from './errors.js';
 import { getPool, withContext } from './db/pool.js';
 import { registerCatalogue } from './routes/catalogue.js';
 import { registerProduction } from './routes/production.js';
+import { registerImports } from './routes/imports.js';
 
 const ROLES = [
   'direction', 'commercial', 'adv', 'compta', 'marketing',
@@ -167,6 +168,7 @@ export function buildApp(opts: { jwtSecret: string; logger?: boolean }) {
 
   registerCatalogue(app, { auth, ctx });
   registerProduction(app, { auth, ctx });
+  registerImports(app, { auth, ctx });
 
   return app;
 }
