@@ -1,8 +1,9 @@
 import React from 'react';
-import { Alert, Badge, Button, Checkbox, EmptyState, FileUpload, Input, Link, Modal, PageHeader, Select, Table, Tabs } from '../design-system/Formule.jsx';
+import { Alert, Badge, Button, Checkbox, EmptyState, Input, Modal, PageHeader, Select, Table, Tabs } from '../design-system/Formule.jsx';
 import { api, ApiError } from '../api';
 import { go, type Me } from '../App';
 import { roleLabel } from './Home';
+import { ImportWizard } from './ImportWizard';
 
 const ROLES = ['direction', 'commercial', 'adv', 'compta', 'marketing', 'supply', 'appro', 'stock', 'ecommerce', 'reglementaire'];
 const DOMAIN: Record<string, string> = {
@@ -23,58 +24,9 @@ export function Settings({ me, tab, onChanged }: { me: Me; tab?: string; onChang
     <div className="app-page">
       <PageHeader title="Paramètres" description="Catalogue, équipe et accès de chaque rôle." />
       <Tabs label="Sections des paramètres" items={tabs} value={current} onChange={(id: string) => go(`parametres/${id}`)} />
-      {current === 'import' && <ImportCatalogue />}
+      {current === 'import' && <ImportWizard />}
       {current === 'membres' && <Members me={me} canEdit={canEdit} />}
       {current === 'droits' && <Matrix canEdit={canEdit} onChanged={onChanged} />}
-    </div>
-  );
-}
-
-// ------------------------------------------------------------------ Import
-interface Report { ok: boolean; saved: boolean; counts: Record<string, number>; errors: { sheet: string; row: number; message: string }[] }
-const COUNT: Record<string, string> = { tiers: 'Tiers', produits: 'Produits', achats: 'Prix d\'achat', nomenclatures: 'Nomenclatures', prix: 'Prix de vente', stock: 'Lignes de stock' };
-
-function ImportCatalogue() {
-  const [file, setFile] = React.useState<File | null>(null);
-  const [report, setReport] = React.useState<Report | null>(null);
-  const [error, setError] = React.useState<string | null>(null);
-  const [busy, setBusy] = React.useState(false);
-
-  async function send(f: File, dryRun: boolean) {
-    setBusy(true); setError(null);
-    try {
-      setReport(await api<Report>(`/import/catalogue${dryRun ? '?dryRun=true' : ''}`, { method: 'POST', body: f, contentType: 'application/octet-stream' }));
-    } catch (e) { setReport(null); setError((e as Error).message); } finally { setBusy(false); }
-  }
-  const pick = (files: FileList | File[]) => { const f = Array.from(files)[0]; if (f) { setFile(f); setReport(null); void send(f, true); } };
-
-  return (
-    <div className="app-stack app-narrow">
-      <p className="app-muted">
-        Déposez votre classeur. Nous le vérifions d'abord sans rien enregistrer, puis vous validez.
-        Vous pouvez réimporter le même fichier corrigé : rien ne sera créé en double.{' '}
-        <Link href="/modele-import-catalogue.xlsx" download>Télécharger le modèle</Link>
-      </p>
-      <FileUpload accept=".xlsx" multiple={false} onFiles={pick} title="Déposez votre classeur .xlsx ici"
-        hint="Feuilles reconnues : Tiers, Produits, Achats, Nomenclatures, Prix, Stock. 10 Mo maximum." />
-      {busy && <Alert tone="info">Vérification de {file?.name}…</Alert>}
-      {error && <Alert tone="negative">{error}</Alert>}
-      {report && !busy && <>
-        {report.saved && <Alert tone="positive" title="Catalogue enregistré">Les données sont maintenant dans votre espace.</Alert>}
-        {!report.saved && report.ok && <Alert tone="info" title="Le fichier est correct" action={<Button variant="primary" onClick={() => file && send(file, false)}>Enregistrer l'import</Button>}>
-          Rien n'est encore enregistré. Voici ce qui sera créé ou mis à jour.</Alert>}
-        {!report.ok && <Alert tone="negative" title={`${report.errors.length} ligne${report.errors.length > 1 ? 's' : ''} à corriger`}>
-          Rien n'a été enregistré. Corrigez le fichier puis déposez-le à nouveau.</Alert>}
-        <Table density="compact" rowKey="k" rows={Object.entries(report.counts).map(([k, n]) => ({ k, n }))} columns={[
-          { key: 'k', label: 'Feuille', primary: true, render: (r: { k: string }) => COUNT[r.k] ?? r.k },
-          { key: 'n', label: 'Lignes', align: 'right' as const, mono: true, render: (r: { n: number }) => r.n.toLocaleString('fr-FR') },
-        ]} />
-        {report.errors.length > 0 && <Table density="compact" rowKey={(r: { sheet: string; row: number; message: string }) => `${r.sheet}-${r.row}-${r.message}`} rows={report.errors} columns={[
-          { key: 'sheet', label: 'Feuille' },
-          { key: 'row', label: 'Ligne', align: 'right' as const, mono: true },
-          { key: 'message', label: 'Problème', primary: true },
-        ]} />}
-      </>}
     </div>
   );
 }

@@ -7,13 +7,18 @@ import type { Sheets } from './xlsx.js';
 // Tout se fait dans une transaction : si une ligne est fausse, rien n'est écrit et le rapport dit où.
 // Réimporter le même fichier ne crée pas de doublon (tiers et produits par code, stock ramené à la quantité indiquée).
 
+export type RowAction = 'create' | 'update' | 'unchanged' | 'error';
+export interface RowResult { spec: string; row: number; key: string; label: string; action: RowAction; detail?: string }
+
 export interface ImportReport {
   ok: boolean;
   counts: Record<string, number>;
   errors: { sheet: string; row: number; message: string }[];
+  rows: RowResult[];
+  summary: Record<string, Record<RowAction, number>>;
 }
 
-const norm = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9%]+/g, ' ').trim();
+const norm = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9%]+/g, ' ').trim();
 
 const ROLE_WORDS: Record<string, string> = {
   fournisseur: 'vendor', facconnier: 'subcontractor', faconnier: 'subcontractor', 'sous traitant': 'subcontractor',
@@ -21,24 +26,139 @@ const ROLE_WORDS: Record<string, string> = {
 };
 const KIND_WORDS: Record<string, string> = {
   'produit fini': 'finished', pf: 'finished', fini: 'finished', composant: 'component', mp: 'component',
-  'matiere premiere': 'component', emballage: 'component', vrac: 'bulk', 'semi fini': 'bulk', service: 'service',
+  'matiere premiere': 'component', emballage: 'component', 'article de conditionnement': 'component', ac: 'component',
+  vrac: 'bulk', 'semi fini': 'bulk', service: 'service',
 };
 
-function rowsOf(sheets: Sheets, name: string, columns: Record<string, string[]>) {
-  const key = Object.keys(sheets).find((k) => norm(k) === norm(name));
-  if (!key) return [];
-  const rows = sheets[key]!;
-  const headerAt = rows.findIndex((r) => r.some((c) => c));
-  if (headerAt < 0) return [];
-  const header = rows[headerAt]!.map(norm);
-  const index: Record<string, number> = {};
-  for (const [field, aliases] of Object.entries(columns)) {
-    const i = header.findIndex((h) => aliases.some((a) => h === norm(a)));
-    if (i >= 0) index[field] = i;
+// ------------------------------------------------------------------ Ce que l'outil sait lire
+// Chaque marque a ses propres classeurs : on décrit ici les champs attendus, la correspondance avec
+// les colonnes du fichier est proposée automatiquement (par les noms habituels) puis ajustée à l'écran.
+interface FieldSpec { key: string; label: string; required?: boolean; aliases: string[] }
+export interface SheetSpec { key: string; label: string; sheetNames: string[]; fields: FieldSpec[] }
+
+export const SPECS: SheetSpec[] = [
+  { key: 'tiers', label: 'Tiers', sheetNames: ['tiers', 'fournisseurs', 'partenaires', 'contacts'], fields: [
+    { key: 'code', label: 'Code', required: true, aliases: ['code', 'code tiers', 'n°', 'no'] },
+    { key: 'name', label: 'Nom', required: true, aliases: ['nom', 'raison sociale', 'societe', 'fournisseur'] },
+    { key: 'roles', label: 'Rôles', required: true, aliases: ['roles', 'role', 'type', 'categorie'] },
+    { key: 'country', label: 'Pays', aliases: ['pays', 'country', 'code pays'] },
+    { key: 'email', label: 'E-mail', aliases: ['email', 'e mail', 'mail', 'courriel'] },
+  ] },
+  { key: 'produits', label: 'Produits', sheetNames: ['produits', 'articles', 'catalogue', 'references'], fields: [
+    { key: 'sku', label: 'Référence', required: true, aliases: ['reference', 'ref', 'sku', 'code article', 'n° article', 'article'] },
+    { key: 'name', label: 'Nom', required: true, aliases: ['nom', 'designation', 'libelle', 'description'] },
+    { key: 'kind', label: 'Type', required: true, aliases: ['type', 'type article', 'nature', 'famille'] },
+    { key: 'range', label: 'Gamme', aliases: ['gamme', 'collection', 'ligne'] },
+    { key: 'volume', label: 'Contenance', aliases: ['contenance', 'volume', 'poids'] },
+    { key: 'volumeUnit', label: 'Unité de contenance', aliases: ['unite contenance', 'unite volume', 'unite'] },
+    { key: 'ean', label: 'EAN', aliases: ['ean', 'gencode', 'gencod', 'ean13', 'code barre'] },
+    { key: 'lot', label: 'Suivi par lot', aliases: ['suivi par lot', 'lot', 'gestion lot'] },
+  ] },
+  { key: 'achats', label: 'Prix d\'achat', sheetNames: ['achats', 'prix achat', 'prix d achat', 'fournisseurs prix', 'tarifs fournisseurs'], fields: [
+    { key: 'sku', label: 'Référence article', required: true, aliases: ['reference', 'sku', 'composant', 'ref', 'article'] },
+    { key: 'vendor', label: 'Code fournisseur', required: true, aliases: ['fournisseur', 'code fournisseur'] },
+    { key: 'vendorRef', label: 'Réf. fournisseur', aliases: ['ref fournisseur', 'reference fournisseur'] },
+    { key: 'description', label: 'Description fournisseur', aliases: ['description fournisseur', 'description'] },
+    { key: 'unitPrice', label: 'Prix unitaire HT', aliases: ['prix unitaire', 'pu', 'prix unitaire ht', 'pu ht', 'prix'] },
+    { key: 'perThousand', label: 'Prix au mille HT', aliases: ['prix au mille', 'prix par mille ht', 'prix au mille ht', 'prix 1000'] },
+    { key: 'moq', label: 'Minimum de commande', aliases: ['moq', 'minimum', 'qte mini'] },
+    { key: 'packaging', label: 'Conditionnement', aliases: ['conditionnement', 'conditionne', 'colisage'] },
+  ] },
+  { key: 'nomenclatures', label: 'Nomenclatures', sheetNames: ['nomenclatures', 'nomenclature', 'bom', 'compositions'], fields: [
+    { key: 'product', label: 'Produit fini', required: true, aliases: ['produit', 'produit fini', 'sku produit', 'pf', 'article'] },
+    { key: 'subcontractor', label: 'Façonnier', aliases: ['faconnier', 'sous traitant', 'conditionneur'] },
+    { key: 'processing', label: 'Coût de façon', aliases: ['facon', 'cout de facon', 'prix facon'] },
+    { key: 'component', label: 'Composant', required: true, aliases: ['composant', 'sku composant', 'ref composant'] },
+    { key: 'qty', label: 'Quantité', aliases: ['quantite', 'qte', 'qte pour 1 produit'] },
+    { key: 'unit', label: 'Unité', aliases: ['unite'] },
+    { key: 'scrap', label: 'Perte %', aliases: ['perte %', 'perte', 'gache'] },
+  ] },
+  { key: 'prix', label: 'Prix de vente', sheetNames: ['prix', 'tarifs', 'prix de vente', 'tarif'], fields: [
+    { key: 'sku', label: 'Référence', required: true, aliases: ['produit', 'sku', 'reference', 'ref', 'article', 'code article'] },
+    { key: 'channel', label: 'Canal', required: true, aliases: ['canal', 'circuit', 'tarif'] },
+    { key: 'price', label: 'Prix HT', aliases: ['prix ht', 'prix', 'pv ht'] },
+    { key: 'ttc', label: 'Prix TTC', aliases: ['prix ttc', 'pv ttc', 'ppc', 'ppc ttc'] },
+    { key: 'vat', label: 'TVA %', aliases: ['tva', 'tva %', 'taux tva'] },
+  ] },
+  { key: 'stock', label: 'Stock', sheetNames: ['stock', 'stocks', 'inventaire'], fields: [
+    { key: 'sku', label: 'Référence', required: true, aliases: ['sku', 'reference', 'composant', 'produit', 'ref', 'article', 'code article'] },
+    { key: 'location', label: 'Emplacement', required: true, aliases: ['emplacement', 'entrepot', 'faconnier', 'depot', 'magasin'] },
+    { key: 'lot', label: 'Lot', aliases: ['lot', 'n° lot', 'numero de lot'] },
+    { key: 'qty', label: 'Quantité', required: true, aliases: ['quantite', 'qte', 'stock'] },
+  ] },
+];
+
+/** Pour chaque type de données : la feuille source (ou null) et, pour chaque champ, l'index de colonne (ou null). */
+export type Mapping = Record<string, { sheet: string | null; columns: Record<string, number | null> }>;
+
+const headerRowOf = (rows: string[][]) => rows.findIndex((r) => r.some((c) => c && c.trim()));
+
+function guessColumns(spec: SheetSpec, header: string[]): Record<string, number | null> {
+  const h = header.map((x) => norm(x ?? ''));
+  const used = new Set<number>();
+  const out: Record<string, number | null> = {};
+  // D'abord les noms exacts, ensuite les noms qui commencent pareil ; une colonne ne sert qu'une fois.
+  for (const pass of ['exact', 'prefix'] as const) {
+    for (const f of spec.fields) {
+      if (out[f.key] !== undefined && out[f.key] !== null) continue;
+      const i = h.findIndex((x, i) => !used.has(i) && x && f.aliases.some((a) => (pass === 'exact' ? x === norm(a) : x.startsWith(norm(a) + ' '))));
+      out[f.key] = i >= 0 ? i : null;
+      if (i >= 0) used.add(i);
+    }
   }
+  return out;
+}
+
+export function proposeMapping(sheets: Sheets): Mapping {
+  const names = Object.keys(sheets);
+  const mapping: Mapping = {};
+  const taken = new Set<string>();
+  for (const spec of SPECS) {
+    let sheet = names.find((n) => !taken.has(n) && spec.sheetNames.includes(norm(n)))
+      ?? names.find((n) => !taken.has(n) && spec.sheetNames.some((s) => norm(n).includes(s)));
+    if (!sheet) {
+      // Sinon la feuille dont les en-têtes ressemblent le plus aux champs obligatoires.
+      let best = 0;
+      for (const n of names) {
+        if (taken.has(n)) continue;
+        const rows = sheets[n]!;
+        const cols = guessColumns(spec, rows[headerRowOf(rows)] ?? []);
+        const score = spec.fields.filter((f) => f.required && cols[f.key] !== null).length;
+        if (score === spec.fields.filter((f) => f.required).length && score > best) { best = score; sheet = n; }
+      }
+    }
+    if (sheet) taken.add(sheet);
+    const rows = sheet ? sheets[sheet]! : [];
+    mapping[spec.key] = { sheet: sheet ?? null, columns: sheet ? guessColumns(spec, rows[headerRowOf(rows)] ?? []) : {} };
+  }
+  return mapping;
+}
+
+/** Ce que l'écran de correspondance affiche : feuilles, en-têtes, premières lignes, et la proposition. */
+export function analyzeWorkbook(sheets: Sheets) {
+  return {
+    sheets: Object.entries(sheets).map(([name, rows]) => {
+      const at = headerRowOf(rows);
+      const body = at < 0 ? [] : rows.slice(at + 1).filter((r) => r.some((c) => c && c.trim()));
+      return { name, header: at < 0 ? [] : rows[at]!, rowCount: body.length, sample: body.slice(0, 5) };
+    }),
+    specs: SPECS.map(({ key, label, fields }) => ({ key, label, fields: fields.map(({ key, label, required }) => ({ key, label, required: !!required })) })),
+    mapping: proposeMapping(sheets),
+  };
+}
+
+function rowsOf(sheets: Sheets, mapping: Mapping, specKey: string) {
+  const m = mapping[specKey];
+  if (!m?.sheet || !sheets[m.sheet]) return [];
+  const rows = sheets[m.sheet]!;
+  const headerAt = headerRowOf(rows);
+  if (headerAt < 0) return [];
+  const index = m.columns;
   return rows.slice(headerAt + 1)
-    .map((r, i) => ({ line: headerAt + i + 2, get: (f: string) => (index[f] === undefined ? '' : (r[index[f]!] ?? '').trim()) }))
-    .filter((r) => Object.keys(columns).some((f) => r.get(f)));
+    .map((r, i) => ({ line: headerAt + i + 2,
+      has: (f: string) => index[f] !== null && index[f] !== undefined,
+      get: (f: string) => (index[f] === null || index[f] === undefined ? '' : (r[index[f]!] ?? '').trim()) }))
+    .filter((r) => Object.keys(index).some((f) => r.get(f)));
 }
 
 function number(raw: string, field: string): number | undefined {
@@ -49,110 +169,146 @@ function number(raw: string, field: string): number | undefined {
 }
 const yes = (raw: string) => !['non', 'no', 'false', '0'].includes(norm(raw));
 
-export async function importCatalogue(db: pg.PoolClient, sheets: Sheets): Promise<ImportReport> {
-  const report: ImportReport = { ok: true, counts: {}, errors: [] };
+export async function importCatalogue(db: pg.PoolClient, sheets: Sheets, mapping: Mapping = proposeMapping(sheets)): Promise<ImportReport> {
+  const report: ImportReport = { ok: true, counts: {}, errors: [], rows: [], summary: {} };
   const count = (k: string) => { report.counts[k] = (report.counts[k] ?? 0) + 1; };
+  const eur = (n: number) => `${n.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 4 })} €`;
+  const shown = (v: unknown) => (v === null || v === undefined || v === '' ? 'vide' : v === true ? 'oui' : v === false ? 'non' : String(v));
+  const changes = (pairs: [string, unknown, unknown][]) =>
+    pairs.filter(([, a, b]) => String(a ?? '') !== String(b ?? '')).map(([label, a, b]) => `${label} ${shown(a)} → ${shown(b)}`);
+
   // Chaque ligne a son point de sauvegarde : une erreur est notée sans masquer les suivantes.
-  const each = async (sheet: string, rows: ReturnType<typeof rowsOf>, fn: (r: (typeof rows)[number]) => Promise<void>) => {
+  // La fonction renvoie ce qui s'est passé pour la ligne : création, mise à jour (avec le détail) ou inchangée.
+  type Outcome = { key: string; label?: string; action: Exclude<RowAction, 'error'>; detail?: string };
+  const each = async (specKey: string, rows: ReturnType<typeof rowsOf>, keyOf: (r: (typeof rows)[number]) => string,
+    fn: (r: (typeof rows)[number]) => Promise<Outcome>) => {
+    const label = SPECS.find((x) => x.key === specKey)!.label;
+    if (!rows.length) return;
+    const sum = (report.summary[specKey] ??= { create: 0, update: 0, unchanged: 0, error: 0 });
     for (const r of rows) {
       await db.query('SAVEPOINT import_row');
       try {
-        await fn(r);
+        const o = await fn(r);
         await db.query('RELEASE SAVEPOINT import_row');
+        report.rows.push({ spec: specKey, row: r.line, key: o.key, label: o.label ?? '', action: o.action, detail: o.detail });
+        sum[o.action]++;
+        if (o.action !== 'unchanged') count(specKey);
       } catch (e) {
         await db.query('ROLLBACK TO SAVEPOINT import_row');
-        report.errors.push({ sheet, row: r.line, message: e instanceof Error ? e.message : String(e) });
+        const message = e instanceof Error ? e.message : String(e);
+        report.errors.push({ sheet: label, row: r.line, message });
+        report.rows.push({ spec: specKey, row: r.line, key: keyOf(r), label: '', action: 'error', detail: message });
+        sum.error++;
       }
     }
   };
 
-  await each('Tiers', rowsOf(sheets, 'Tiers', {
-    code: ['code'], name: ['nom', 'raison sociale'], roles: ['roles', 'role'], country: ['pays'], email: ['email', 'e mail'],
-  }), async (r) => {
+  await each('tiers', rowsOf(sheets, mapping, 'tiers'), (r) => r.get('code'), async (r) => {
     const roles = r.get('roles').split(/[,;/]/).map((x) => ROLE_WORDS[norm(x)] ?? norm(x)).filter(Boolean);
     if (!r.get('code') || !r.get('name')) throw new Error('code et nom obligatoires');
     const bad = roles.find((x) => !['vendor', 'subcontractor', 'customer', 'distributor', 'logistician'].includes(x));
-    if (bad || !roles.length) throw new Error(`rôle inconnu : ${bad ?? '(vide)'}`);
+    if (bad || !roles.length) throw new Error(`rôle inconnu : ${bad ?? '(vide)'} (fournisseur, façonnier, client, distributeur ou logisticien)`);
+    const country = r.get('country').toUpperCase().slice(0, 2);
+    const before = (await db.query<{ name: string; roles: string[]; country: string | null; email: string | null }>(
+      'SELECT name, roles::text[] AS roles, country, email FROM parties WHERE code = $1', [r.get('code')])).rows[0];
     await db.query(
       `INSERT INTO parties (brand_id, code, name, roles, country, email) VALUES (app_brand(), $1, $2, $3::party_role[], NULLIF($4, ''), NULLIF($5, ''))
        ON CONFLICT (brand_id, code) DO UPDATE SET name = EXCLUDED.name,
          roles = ARRAY(SELECT DISTINCT unnest(parties.roles || EXCLUDED.roles)), country = COALESCE(EXCLUDED.country, parties.country),
          email = COALESCE(EXCLUDED.email, parties.email)`,
-      [r.get('code'), r.get('name'), roles, r.get('country').toUpperCase().slice(0, 2), r.get('email')]);
-    count('tiers');
+      [r.get('code'), r.get('name'), roles, country, r.get('email')]);
+    const o = { key: r.get('code'), label: r.get('name') };
+    if (!before) return { ...o, action: 'create' };
+    const diff = changes([['nom', before.name, r.get('name')], ['rôle ajouté', '', roles.filter((x) => !before.roles.includes(x)).join()],
+      ['pays', country ? before.country : '', country], ['e-mail', r.get('email') ? before.email : '', r.get('email')]]);
+    return diff.length ? { ...o, action: 'update', detail: diff.join(' ; ') } : { ...o, action: 'unchanged' };
   });
 
-  await each('Produits', rowsOf(sheets, 'Produits', {
-    sku: ['sku', 'reference', 'ref'], name: ['nom', 'designation', 'libelle'], kind: ['type'], range: ['gamme'],
-    volume: ['contenance'], volumeUnit: ['unite contenance'], ean: ['ean', 'gencode'], lot: ['suivi par lot', 'lot'],
-  }), async (r) => {
+  await each('produits', rowsOf(sheets, mapping, 'produits'), (r) => r.get('sku'), async (r) => {
     const kind = KIND_WORDS[norm(r.get('kind'))] ?? (['finished', 'component', 'bulk', 'service'].includes(r.get('kind')) ? r.get('kind') : '');
     if (!r.get('sku') || !r.get('name')) throw new Error('référence et nom obligatoires');
     if (!kind) throw new Error(`type inconnu : « ${r.get('kind')} » (produit fini, composant, vrac ou service)`);
     const unit = norm(r.get('volumeUnit'));
+    const before = (await db.query('SELECT name, kind::text AS kind, range_name, volume, volume_unit, ean, lot_tracked FROM products WHERE sku = $1', [r.get('sku')])).rows[0];
+    // Une colonne absente du fichier ne vide pas l'information déjà connue : on garde l'existant.
+    const keep = <T>(field: string, value: T, existing: T) => (r.has(field) || !before ? value : existing);
+    const vals = { name: r.get('name'), kind,
+      range: keep('range', r.get('range') || null, before?.range_name),
+      volume: keep('volume', number(r.get('volume'), 'contenance') ?? null, before?.volume === null || before?.volume === undefined ? null : Number(before.volume)),
+      unit: keep('volumeUnit', ['ml', 'g'].includes(unit) ? unit : null, before?.volume_unit),
+      ean: keep('ean', r.get('ean') || null, before?.ean),
+      lot: keep('lot', r.get('lot') ? yes(r.get('lot')) : kind === 'finished', before?.lot_tracked) };
     await db.query(
       `INSERT INTO products (brand_id, sku, name, kind, range_name, volume, volume_unit, ean, lot_tracked)
-       VALUES (app_brand(), $1, $2, $3, NULLIF($4, ''), $5, NULLIF($6, ''), NULLIF($7, ''), $8)
+       VALUES (app_brand(), $1, $2, $3, $4, $5, $6, $7, $8)
        ON CONFLICT (brand_id, sku) DO UPDATE SET name = EXCLUDED.name, kind = EXCLUDED.kind, range_name = EXCLUDED.range_name,
          volume = EXCLUDED.volume, volume_unit = EXCLUDED.volume_unit, ean = EXCLUDED.ean, lot_tracked = EXCLUDED.lot_tracked`,
-      [r.get('sku'), r.get('name'), kind, r.get('range'), number(r.get('volume'), 'contenance') ?? null,
-        ['ml', 'g'].includes(unit) ? unit : '', r.get('ean'), r.get('lot') ? yes(r.get('lot')) : kind === 'finished']);
-    count('produits');
+      [r.get('sku'), vals.name, kind, vals.range, vals.volume, vals.unit, vals.ean, vals.lot]);
+    const o = { key: r.get('sku'), label: vals.name };
+    if (!before) return { ...o, action: 'create' };
+    const diff = changes([['nom', before.name, vals.name], ['type', before.kind, kind], ['gamme', before.range_name, vals.range],
+      ['contenance', before.volume === null ? null : Number(before.volume), vals.volume], ['unité', before.volume_unit, vals.unit],
+      ['EAN', before.ean, vals.ean], ['suivi par lot', before.lot_tracked, vals.lot]]);
+    return diff.length ? { ...o, action: 'update', detail: diff.join(' ; ') } : { ...o, action: 'unchanged' };
   });
 
-  await each('Achats', rowsOf(sheets, 'Achats', {
-    sku: ['sku', 'reference', 'composant'], vendor: ['fournisseur'], vendorRef: ['ref fournisseur', 'reference fournisseur'],
-    description: ['description fournisseur', 'description'], unitPrice: ['prix unitaire', 'pu', 'prix unitaire ht'],
-    perThousand: ['prix au mille', 'prix par mille ht', 'prix au mille ht'], moq: ['moq'], packaging: ['conditionnement', 'conditionne'],
-  }), async (r) => {
+  await each('achats', rowsOf(sheets, mapping, 'achats'), (r) => `${r.get('sku')} · ${r.get('vendor')}`, async (r) => {
     const unit = number(r.get('unitPrice'), 'prix unitaire') ?? (number(r.get('perThousand'), 'prix au mille') ?? NaN) / 1000;
     if (!Number.isFinite(unit)) throw new Error('prix unitaire ou prix au mille obligatoire');
+    const before = (await db.query<{ unit_price: string }>(
+      `SELECT ps.unit_price FROM product_suppliers ps JOIN products p ON p.id = ps.product_id JOIN parties v ON v.id = ps.vendor_id
+       WHERE p.sku = $1 AND v.code = $2 AND ps.vendor_ref = $3`, [r.get('sku'), r.get('vendor'), r.get('vendorRef')])).rows[0];
     await addSupplier(db, r.get('sku'), { vendorCode: r.get('vendor'), vendorRef: r.get('vendorRef') || undefined,
       vendorDescription: r.get('description') || undefined, unitPrice: unit, moq: number(r.get('moq'), 'MOQ'),
       packaging: r.get('packaging') || undefined, isDefault: true });
-    count('achats');
+    const o = { key: `${r.get('sku')} · ${r.get('vendor')}`, label: eur(unit) };
+    if (!before) return { ...o, action: 'create' };
+    return Number(before.unit_price) === unit ? { ...o, action: 'unchanged' }
+      : { ...o, action: 'update', detail: `Prix ${eur(Number(before.unit_price))} → ${eur(unit)}` };
   });
 
   // Les lignes de nomenclature sont regroupées par produit et façonnier, puis enregistrées en une version.
-  const bomRows = rowsOf(sheets, 'Nomenclatures', {
-    product: ['produit', 'produit fini', 'sku produit'], subcontractor: ['faconnier'], processing: ['facon', 'cout de facon'],
-    component: ['composant', 'sku composant'], qty: ['quantite', 'qte', 'qte pour 1 produit'], unit: ['unite'], scrap: ['perte %', 'perte'],
-  });
+  const bomRows = rowsOf(sheets, mapping, 'nomenclatures');
   const groups = new Map<string, typeof bomRows>();
   for (const r of bomRows) {
     const k = `${r.get('product')}|${r.get('subcontractor')}`;
     groups.set(k, [...(groups.get(k) ?? []), r]);
   }
   for (const rows of groups.values()) {
-    await each('Nomenclatures', [rows[0]!], async () => {
-      const first = rows[0]!;
+    const first = rows[0]!;
+    const key = `${first.get('product')}${first.get('subcontractor') ? ` chez ${first.get('subcontractor')}` : ''}`;
+    await each('nomenclatures', [first], () => key, async () => {
       const lines = rows.map((r) => ({ componentSku: r.get('component'), qty: number(r.get('qty'), 'quantité') ?? 1,
         unit: r.get('unit') || 'u', scrapPct: number(r.get('scrap'), 'perte') ?? 0 }));
       const processing = rows.map((r) => number(r.get('processing'), 'façon')).find((x) => x !== undefined) ?? 0;
-      if (await sameAsActive(db, first.get('product'), first.get('subcontractor'), processing, lines)) return;
-      await upsertBom(db, { productSku: first.get('product'), subcontractorCode: first.get('subcontractor') || undefined,
+      const label = `${lines.length} composant${lines.length > 1 ? 's' : ''}, façon ${eur(processing)}`;
+      const state = await activeBomState(db, first.get('product'), first.get('subcontractor'), processing, lines);
+      if (state === 'same') return { key, label, action: 'unchanged' };
+      const saved = await upsertBom(db, { productSku: first.get('product'), subcontractorCode: first.get('subcontractor') || undefined,
         processingCost: processing, outputQty: 1, lines });
-      count('nomenclatures');
+      return state === 'none' ? { key, label, action: 'create' }
+        : { key, label, action: 'update', detail: `Nouvelle version (v${saved.version}), l'ancienne est archivée` };
     });
   }
 
-  await each('Prix', rowsOf(sheets, 'Prix', {
-    sku: ['produit', 'sku', 'reference'], channel: ['canal'], price: ['prix ht', 'prix'], ttc: ['prix ttc'], vat: ['tva', 'tva %'],
-  }), async (r) => {
+  await each('prix', rowsOf(sheets, mapping, 'prix'), (r) => `${r.get('sku')} · ${r.get('channel').toUpperCase()}`, async (r) => {
     // Les prix sont stockés HT. Un prix public TTC est accepté et ramené en HT (TVA 20 % par défaut).
     const ttc = number(r.get('ttc'), 'prix TTC');
     const vat = number(r.get('vat'), 'TVA') ?? 20;
     const price = number(r.get('price'), 'prix') ?? (ttc === undefined ? undefined : Math.round((ttc / (1 + vat / 100)) * 100) / 100);
     if (price === undefined) throw new Error('prix HT ou prix TTC obligatoire');
-    await setChannelPrice(db, r.get('channel').toUpperCase(), r.get('sku'), price);
-    count('prix');
+    const channel = r.get('channel').toUpperCase();
+    const before = (await db.query<{ unit_price: string }>(
+      `SELECT cp.unit_price FROM channel_prices cp JOIN channels c ON c.id = cp.channel_id JOIN products p ON p.id = cp.product_id
+       WHERE p.sku = $1 AND c.code = $2 AND cp.valid_from <= CURRENT_DATE ORDER BY cp.valid_from DESC LIMIT 1`, [r.get('sku'), channel])).rows[0];
+    if (before && Number(before.unit_price) === price) return { key: `${r.get('sku')} · ${channel}`, label: `${eur(price)} HT`, action: 'unchanged' };
+    await setChannelPrice(db, channel, r.get('sku'), price);
+    const o = { key: `${r.get('sku')} · ${channel}`, label: `${eur(price)} HT${ttc !== undefined ? ` (${eur(ttc)} TTC)` : ''}` };
+    return before ? { ...o, action: 'update', detail: `${eur(Number(before.unit_price))} → ${eur(price)}` } : { ...o, action: 'create' };
   });
 
   // Stock : la quantité indiquée devient le stock de l'emplacement (on enregistre l'écart, avec sa raison).
-  await each('Stock', rowsOf(sheets, 'Stock', {
-    sku: ['sku', 'reference', 'composant', 'produit'], location: ['emplacement', 'entrepot', 'faconnier', 'depot'],
-    lot: ['lot'], qty: ['quantite', 'qte'],
-  }), async (r) => {
+  await each('stock', rowsOf(sheets, mapping, 'stock'), (r) => `${r.get('sku')} · ${r.get('location')}`, async (r) => {
     const pid = await productId(db, r.get('sku'));
     const loc = await locationFor(db, r.get('location'));
     const lot = r.get('lot') ? await ensureLot(db, pid, r.get('lot')) : null;
@@ -160,11 +316,13 @@ export async function importCatalogue(db: pg.PoolClient, sheets: Sheets): Promis
     const current = Number((await db.query<{ q: string }>(
       `SELECT COALESCE(SUM(qty), 0) AS q FROM stock_movements WHERE product_id = $1 AND location_id = $2 AND lot_id IS NOT DISTINCT FROM $3`,
       [pid, loc, lot])).rows[0]!.q);
-    if (target !== current) {
-      await db.query(`INSERT INTO stock_movements (brand_id, product_id, location_id, lot_id, qty, kind, reason, created_by)
-                      VALUES (app_brand(), $1, $2, $3, $4, 'adjustment', 'import Excel', app_user())`, [pid, loc, lot, target - current]);
-    }
-    count('stock');
+    const o = { key: `${r.get('sku')} · ${r.get('location')}${r.get('lot') ? ` · lot ${r.get('lot')}` : ''}`, label: target.toLocaleString('fr-FR') };
+    if (target === current) return { ...o, action: 'unchanged' };
+    await db.query(`INSERT INTO stock_movements (brand_id, product_id, location_id, lot_id, qty, kind, reason, created_by)
+                    VALUES (app_brand(), $1, $2, $3, $4, 'adjustment', 'import Excel', app_user())`, [pid, loc, lot, target - current]);
+    const delta = target - current;
+    return current === 0 ? { ...o, action: 'create' }
+      : { ...o, action: 'update', detail: `${current.toLocaleString('fr-FR')} → ${target.toLocaleString('fr-FR')} (${delta > 0 ? '+' : ''}${delta.toLocaleString('fr-FR')})` };
   });
 
   report.ok = report.errors.length === 0;
@@ -185,17 +343,18 @@ async function locationFor(db: pg.PoolClient, code: string): Promise<string> {
   throw new Error(`emplacement inconnu : ${code}`);
 }
 
-async function sameAsActive(db: pg.PoolClient, sku: string, sub: string, processing: number,
-  lines: { componentSku: string; qty: number; unit: string; scrapPct: number }[]): Promise<boolean> {
+async function activeBomState(db: pg.PoolClient, sku: string, sub: string, processing: number,
+  lines: { componentSku: string; qty: number; unit: string; scrapPct: number }[]): Promise<'none' | 'same' | 'different'> {
   const pid = await productId(db, sku);
   const sid = sub ? await partyId(db, sub, 'subcontractor') : null;
   const bom = (await db.query<{ id: string; processing_cost: string }>(
     'SELECT id, processing_cost FROM boms WHERE product_id = $1 AND subcontractor_id IS NOT DISTINCT FROM $2 AND active', [pid, sid])).rows[0];
-  if (!bom || Number(bom.processing_cost) !== processing) return false;
+  if (!bom) return 'none';
+  if (Number(bom.processing_cost) !== processing) return 'different';
   const current = (await db.query<{ sku: string; qty: string; unit: string; scrap_pct: string }>(
     'SELECT p.sku, l.qty, l.unit, l.scrap_pct FROM bom_lines l JOIN products p ON p.id = l.component_id WHERE l.bom_id = $1', [bom.id])).rows;
   const key = (s: string, q: number, u: string, sc: number) => `${s}|${q}|${u}|${sc}`;
   const a = current.map((c) => key(c.sku, Number(c.qty), c.unit, Number(c.scrap_pct))).sort();
   const b = lines.map((l) => key(l.componentSku, l.qty, l.unit, l.scrapPct)).sort();
-  return a.length === b.length && a.every((x, i) => x === b[i]);
+  return a.length === b.length && a.every((x, i) => x === b[i]) ? 'same' : 'different';
 }

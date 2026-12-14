@@ -5,6 +5,7 @@ import { buildApp } from '../src/app.js';
 import { migrate } from '../src/db/migrate.js';
 import { closePool, getPool } from '../src/db/pool.js';
 import { readXlsx } from '../src/import/xlsx.js';
+import { makeXlsx } from './helpers/xlsx.js';
 
 const url = process.env.TEST_DATABASE_URL ?? 'postgres://formule:formule@localhost:5432/formule_test';
 const app = buildApp({ jwtSecret: 'test-secret-assez-long-123' });
@@ -56,6 +57,39 @@ describe('import Excel du catalogue', () => {
     expect(Number(p.boms[0].unit_cost)).toBeCloseTo(0.15 * 1.02 + 0.6, 4);    // prix au mille / 1000, 2 % de perte, façon
     const stock = (await app.inject({ method: 'GET', url: '/stock?sku=POT-50', headers: { authorization: `Bearer ${token}` } })).json();
     expect(stock).toEqual([{ sku: 'POT-50', name: 'Pot verre 50 ml', location: 'FAC-FACON1', lot: null, qty: '1000.0000' }]);
+  });
+
+  it('détaille chaque ligne : création, mise à jour avec le détail, inchangée', async () => {
+    const res = (await upload(file, '?dryRun=true')).json();
+    expect(res.summary.produits).toEqual({ create: 0, update: 0, unchanged: 2, error: 0 });
+    expect(res.rows.find((r: { key: string }) => r.key === 'PF-001')).toMatchObject({ spec: 'produits', action: 'unchanged', label: 'Crème mains 50 ml' });
+  });
+
+  it("propose la correspondance des colonnes d'un classeur d'une autre marque, puis importe avec celle choisie", async () => {
+    const other = makeXlsx({
+      Articles: [['Code article', 'Désig. commerciale', 'Nature', 'Gamme'], ['X-1', 'Baume lèvres', 'PF', 'Soin'], ['PF-001', 'Crème mains 50 ml v2', 'produit fini', 'Rose']],
+      'Tarifs 2027': [['Article', 'Circuit', 'PV HT'], ['X-1', 'FRANCE', '6,5']],
+    });
+    const a = await app.inject({ method: 'POST', url: '/import/catalogue/analyze', payload: other, headers: { authorization: `Bearer ${token}`, 'content-type': XLSX } });
+    expect(a.statusCode).toBe(200);
+    const { mapping, sheets } = a.json();
+    expect(sheets.map((s: { name: string }) => s.name)).toEqual(['Articles', 'Tarifs 2027']);
+    expect(mapping.produits).toEqual({ sheet: 'Articles', columns: expect.objectContaining({ sku: 0, kind: 2, range: 3, name: null }) });
+    expect(mapping.prix).toMatchObject({ sheet: 'Tarifs 2027', columns: { sku: 0, channel: 1, price: 2 } });
+
+    // Sans la colonne du nom (champ obligatoire), l'import est refusé avec un message clair.
+    const refused = await upload(other, `?dryRun=true&mapping=${encodeURIComponent(JSON.stringify(mapping))}`);
+    expect(refused.statusCode).toBe(400);
+    expect(refused.json().error).toContain('Nom');
+
+    mapping.produits.columns.name = 1;
+    const res = (await upload(other, `?dryRun=true&mapping=${encodeURIComponent(JSON.stringify(mapping))}`)).json();
+    expect(res.ok).toBe(true);
+    expect(res.rows.filter((r: { spec: string }) => r.spec === 'produits')).toEqual([
+      expect.objectContaining({ key: 'X-1', action: 'create', label: 'Baume lèvres' }),
+      expect.objectContaining({ key: 'PF-001', action: 'update', detail: 'nom Crème mains 50 ml → Crème mains 50 ml v2' }),
+    ]);
+    expect(res.rows.find((r: { spec: string }) => r.spec === 'prix')).toMatchObject({ key: 'X-1 · FRANCE', action: 'create', label: '6,50 € HT' });
   });
 
   it("refuse un fichier qui n'est pas un classeur", async () => {

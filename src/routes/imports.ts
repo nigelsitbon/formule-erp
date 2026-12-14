@@ -2,7 +2,8 @@ import type { FastifyInstance } from 'fastify';
 import type { Guards } from '../app.js';
 import { withContext } from '../db/pool.js';
 import { HttpError } from '../errors.js';
-import { importCatalogue, type ImportReport } from '../import/catalogue.js';
+import { z } from 'zod';
+import { analyzeWorkbook, importCatalogue, SPECS, type ImportReport, type Mapping } from '../import/catalogue.js';
 import { readXlsx } from '../import/xlsx.js';
 
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -18,18 +19,47 @@ export function registerImports(app: FastifyInstance, { ctx, need }: Guards) {
   app.addContentTypeParser([XLSX, 'application/octet-stream'], { parseAs: 'buffer', bodyLimit: 10 * 1024 * 1024 },
     (_req, body, done) => done(null, body));
 
-  app.post('/import/catalogue', { preHandler: need('edit', 'settings') }, async (req, reply) => {
-    if (!Buffer.isBuffer(req.body)) throw new HttpError(415, 'Envoyez le classeur .xlsx en corps de requête');
-    let sheets;
+  const workbook = (body: unknown) => {
+    if (!Buffer.isBuffer(body)) throw new HttpError(415, 'Envoyez le classeur .xlsx en corps de requête');
     try {
-      sheets = readXlsx(new Uint8Array(req.body));
+      return readXlsx(new Uint8Array(body));
     } catch (e) {
       throw new HttpError(400, e instanceof Error ? e.message : 'Classeur illisible');
     }
-    const dryRun = (req.query as { dryRun?: string }).dryRun === 'true';
+  };
+
+  // Première étape : on lit le classeur et on propose la correspondance entre ses colonnes et nos champs.
+  app.post('/import/catalogue/analyze', { preHandler: need('edit', 'settings') }, async (req) => analyzeWorkbook(workbook(req.body)));
+
+  // ?mapping=<JSON> : la correspondance choisie à l'écran. Sans elle, on applique la proposition automatique.
+  const mappingSchema = z.record(z.string(), z.object({
+    sheet: z.string().nullable(),
+    columns: z.record(z.string(), z.number().int().min(0).nullable()),
+  }));
+  const parseMapping = (raw: string | undefined): Mapping | undefined => {
+    if (!raw) return undefined;
+    let m: Mapping;
+    try { m = mappingSchema.parse(JSON.parse(raw)); } catch { throw new HttpError(400, 'Correspondance des colonnes illisible'); }
+    for (const spec of SPECS) {
+      const e = m[spec.key];
+      if (!e?.sheet) continue;
+      const missing = spec.fields.filter((f) => f.required && (e.columns[f.key] === null || e.columns[f.key] === undefined));
+      if (missing.length) throw new HttpError(400, `${spec.label} : choisissez la colonne pour ${missing.map((f) => f.label).join(', ')}`);
+    }
+    return m;
+  };
+
+  app.post('/import/catalogue', { preHandler: need('edit', 'settings') }, async (req, reply) => {
+    const sheets = workbook(req.body);
+    const q = req.query as { dryRun?: string; mapping?: string };
+    const dryRun = q.dryRun === 'true';
+    const mapping = parseMapping(q.mapping);
+    if (mapping) {
+      for (const e of Object.values(mapping)) if (e.sheet && !sheets[e.sheet]) throw new HttpError(400, `Feuille introuvable : ${e.sheet}`);
+    }
     try {
       const report = await withContext(ctx(req), async (db) => {
-        const r = await importCatalogue(db, sheets);
+        const r = await importCatalogue(db, sheets, mapping);
         if (!r.ok || dryRun) throw new Rollback(r);
         await db.query(`INSERT INTO audit_log (brand_id, actor_id, entity, action, data) VALUES (app_brand(), app_user(), 'import', 'catalogue', $1)`,
           [JSON.stringify(r.counts)]);

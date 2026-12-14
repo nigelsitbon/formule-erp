@@ -33,3 +33,7 @@
 .app-roles legend { margin-bottom: var(--space-2); }
 .app-mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .fm-table__emptyrow td { padding: var(--space-6); }
+.app-actions { display: flex; gap: var(--space-3); justify-content: flex-end; padding-top: var(--space-4); border-top: 1px solid var(--line); }
+.app-sheetpick { min-width: 300px; }
+.app-mapping td:nth-child(2) { width: 340px; }
+.app-ellipsis { display: inline-block; max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
