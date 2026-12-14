@@ -37,9 +37,12 @@ export function buildApp(opts: { jwtSecret: string; logger?: boolean }) {
     return reply.code(500).send({ error: 'Erreur interne' });
   });
 
-  app.get('/health', async () => {
-    await getPool().query('SELECT 1');
-    return { ok: true };
+  // Santé + garde-fou : si le compte base contourne les règles d'isolation, on le signale.
+  app.get('/health', async (_req, reply) => {
+    const r = await getPool().query<{ rolsuper: boolean; rolbypassrls: boolean }>(
+      'SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user');
+    const isolation = !r.rows[0]?.rolsuper && !r.rows[0]?.rolbypassrls;
+    return reply.code(isolation ? 200 : 503).send({ ok: isolation, isolation });
   });
 
   // Inscription d'une nouvelle marque : la marque, son premier utilisateur (direction) et ses canaux par défaut
