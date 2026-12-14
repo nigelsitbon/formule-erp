@@ -1,0 +1,157 @@
+import { randomUUID } from 'node:crypto';
+import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
+import fastifyJwt from '@fastify/jwt';
+import { z } from 'zod';
+import { hashPassword, verifyPassword } from './auth.js';
+import { getPool, withContext } from './db/pool.js';
+
+const ROLES = [
+  'direction', 'commercial', 'adv', 'compta', 'marketing',
+  'supply', 'appro', 'stock', 'ecommerce', 'reglementaire',
+] as const;
+
+interface Session { userId: string; brandId: string; roles: string[] }
+
+declare module '@fastify/jwt' {
+  interface FastifyJWT { payload: Session; user: Session }
+}
+
+export function buildApp(opts: { jwtSecret: string; logger?: boolean }) {
+  const app = Fastify({ logger: opts.logger ?? false });
+  app.register(fastifyJwt, { secret: opts.jwtSecret, sign: { expiresIn: '12h' } });
+
+  const auth = async (req: FastifyRequest, reply: FastifyReply) => {
+    try {
+      await req.jwtVerify();
+    } catch {
+      return reply.code(401).send({ error: 'Non connecté' });
+    }
+  };
+  const ctx = (req: FastifyRequest) => ({ brandId: req.user.brandId, userId: req.user.userId });
+
+  app.setErrorHandler((err, _req, reply) => {
+    if (err instanceof z.ZodError) return reply.code(400).send({ error: 'Données invalides', details: err.issues });
+    const code = (err as { code?: string }).code;
+    if (code === '23505') return reply.code(409).send({ error: 'Existe déjà' });
+    app.log.error(err);
+    return reply.code(500).send({ error: 'Erreur interne' });
+  });
+
+  app.get('/health', async () => {
+    await getPool().query('SELECT 1');
+    return { ok: true };
+  });
+
+  // Inscription d'une nouvelle marque : la marque, son premier utilisateur (direction) et ses canaux par défaut
+  app.post('/signup', async (req, reply) => {
+    const body = z.object({
+      brandName: z.string().min(2),
+      slug: z.string().regex(/^[a-z0-9-]{2,40}$/),
+      name: z.string().min(1),
+      email: z.string().email(),
+      password: z.string().min(10),
+    }).parse(req.body);
+    const brandId = randomUUID();
+    const userId = randomUUID();
+    await withContext({ brandId, userId, loginEmail: body.email.toLowerCase() }, async (db) => {
+      await db.query('INSERT INTO brands (id, name, slug) VALUES ($1, $2, $3)', [brandId, body.brandName, body.slug]);
+      const existing = await db.query<{ id: string }>('SELECT id FROM users WHERE email = $1', [body.email.toLowerCase()]);
+      if (existing.rowCount) throw Object.assign(new Error('email déjà utilisé'), { code: '23505' });
+      await db.query('INSERT INTO users (id, email, name, password_hash) VALUES ($1, $2, $3, $4)',
+        [userId, body.email.toLowerCase(), body.name, hashPassword(body.password)]);
+      await db.query(`INSERT INTO memberships (brand_id, user_id, roles) VALUES ($1, $2, '{direction}')`, [brandId, userId]);
+      await db.query(`INSERT INTO channels (brand_id, code, name) VALUES
+        ($1, 'FRANCE', 'France B2B'), ($1, 'EXPORT', 'Export distributeurs'), ($1, 'WEB', 'E-commerce')`, [brandId]);
+      await db.query(`INSERT INTO audit_log (brand_id, actor_id, entity, entity_id, action) VALUES ($1, $2, 'brand', $1, 'signup')`,
+        [brandId, userId]);
+    });
+    const token = app.jwt.sign({ userId, brandId, roles: ['direction'] });
+    return reply.code(201).send({ token, brandId });
+  });
+
+  app.post('/login', async (req, reply) => {
+    const body = z.object({ email: z.string().email(), password: z.string(), brandSlug: z.string().optional() }).parse(req.body);
+    const email = body.email.toLowerCase();
+    const user = await withContext({ loginEmail: email }, async (db) =>
+      (await db.query<{ id: string; password_hash: string }>('SELECT id, password_hash FROM users WHERE email = $1', [email])).rows[0]);
+    if (!user || !verifyPassword(body.password, user.password_hash)) return reply.code(401).send({ error: 'Identifiants invalides' });
+    const memberships = await withContext({ userId: user.id }, async (db) =>
+      (await db.query<{ brand_id: string; slug: string; roles: string[] }>(
+        `SELECT m.brand_id, b.slug, m.roles FROM memberships m JOIN brands b ON b.id = m.brand_id WHERE m.user_id = $1`,
+        [user.id])).rows);
+    const m = body.brandSlug ? memberships.find((x) => x.slug === body.brandSlug) : memberships[0];
+    if (!m) return reply.code(403).send({ error: 'Aucun accès à cette marque' });
+    return { token: app.jwt.sign({ userId: user.id, brandId: m.brand_id, roles: m.roles }), brands: memberships.map((x) => x.slug) };
+  });
+
+  app.get('/me', { preHandler: auth }, async (req) =>
+    withContext(ctx(req), async (db) => {
+      const brand = (await db.query('SELECT id, name, slug, currency FROM brands WHERE id = $1', [req.user.brandId])).rows[0];
+      const user = (await db.query('SELECT id, email, name FROM users WHERE id = $1', [req.user.userId])).rows[0];
+      return { brand, user, roles: req.user.roles };
+    }));
+
+  // ---------------------------------------------------------------- Produits
+  const productSchema = z.object({
+    sku: z.string().min(1),
+    name: z.string().min(1),
+    kind: z.enum(['finished', 'component', 'bulk', 'service']),
+    ean: z.string().optional(),
+    rangeName: z.string().optional(),
+    volume: z.number().positive().optional(),
+    volumeUnit: z.enum(['ml', 'g']).optional(),
+    listPrice: z.number().nonnegative().optional(),
+    lotTracked: z.boolean().default(true),
+  });
+
+  app.get('/products', { preHandler: auth }, async (req) =>
+    withContext(ctx(req), async (db) =>
+      (await db.query(`SELECT id, sku, name, kind, ean, range_name, volume, volume_unit, list_price, lot_tracked, active
+                       FROM products ORDER BY sku`)).rows));
+
+  app.post('/products', { preHandler: auth }, async (req, reply) => {
+    const p = productSchema.parse(req.body);
+    const row = await withContext(ctx(req), async (db) => {
+      const r = (await db.query(
+        `INSERT INTO products (brand_id, sku, name, kind, ean, range_name, volume, volume_unit, list_price, lot_tracked)
+         VALUES (app_brand(), $1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id, sku, name, kind`,
+        [p.sku, p.name, p.kind, p.ean ?? null, p.rangeName ?? null, p.volume ?? null, p.volumeUnit ?? null,
+          p.listPrice ?? null, p.lotTracked])).rows[0];
+      await db.query(`INSERT INTO audit_log (brand_id, actor_id, entity, entity_id, action) VALUES (app_brand(), app_user(), 'product', $1, 'create')`, [r.id]);
+      return r;
+    });
+    return reply.code(201).send(row);
+  });
+
+  // ---------------------------------------------------------------- Tiers
+  const partySchema = z.object({
+    code: z.string().min(1),
+    name: z.string().min(1),
+    roles: z.array(z.enum(['customer', 'distributor', 'vendor', 'subcontractor', 'logistician'])).min(1),
+    country: z.string().length(2).optional(),
+    currency: z.string().length(3).default('EUR'),
+    channelCode: z.string().optional(),
+    email: z.string().email().optional(),
+  });
+
+  app.get('/parties', { preHandler: auth }, async (req) =>
+    withContext(ctx(req), async (db) =>
+      (await db.query(`SELECT p.id, p.code, p.name, p.roles, p.country, p.currency, c.code AS channel
+                       FROM parties p LEFT JOIN channels c ON c.id = p.channel_id ORDER BY p.code`)).rows));
+
+  app.post('/parties', { preHandler: auth }, async (req, reply) => {
+    const p = partySchema.parse(req.body);
+    const row = await withContext(ctx(req), async (db) =>
+      (await db.query(
+        `INSERT INTO parties (brand_id, code, name, roles, country, currency, channel_id, email)
+         VALUES (app_brand(), $1, $2, $3::party_role[], $4, $5,
+                 (SELECT id FROM channels WHERE code = $6), $7)
+         RETURNING id, code, name, roles`,
+        [p.code, p.name, p.roles, p.country ?? null, p.currency, p.channelCode ?? null, p.email ?? null])).rows[0]);
+    return reply.code(201).send(row);
+  });
+
+  return app;
+}
+
+export { ROLES };
