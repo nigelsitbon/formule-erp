@@ -1,12 +1,12 @@
 import React from 'react';
-import { Alert, Badge, Input, PageHeader, Table } from '../design-system/Formule.jsx';
+import { Alert, Badge, Button, EmptyState, Input, PageHeader, Table } from '../design-system/Formule.jsx';
 import { api } from '../api';
-import type { Me } from '../App';
+import { go, type Me } from '../App';
 
 interface Row { sku: string; name: string; kind: string; range_name: string | null; volume: string | null; volume_unit: string | null; list_price?: string | null; active: boolean }
 export const KIND: Record<string, string> = { finished: 'Produit fini', component: 'Composant', bulk: 'Vrac', service: 'Service' };
 
-export function Catalogue(_: { me: Me }) {
+export function Catalogue({ me }: { me: Me }) {
   const [rows, setRows] = React.useState<Row[] | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [q, setQ] = React.useState('');
@@ -31,7 +31,11 @@ export function Catalogue(_: { me: Me }) {
           onChange={(e: React.ChangeEvent<HTMLInputElement>) => setQ(e.target.value)} />
       </div>
       <Table columns={columns} rows={shown} rowKey="sku" loading={!rows} density="compact"
-        empty={rows?.length === 0 ? 'Aucun article. Importez votre catalogue depuis Paramètres.' : 'Aucun article ne correspond.'} />
+        empty={rows?.length === 0
+          ? <EmptyState icon="package" title="Aucun article pour l'instant"
+              description="Importez votre catalogue depuis un fichier Excel pour le remplir en une fois."
+              action={me.permissions.settings === 'edit' ? <Button variant="primary" icon="upload" onClick={() => go('parametres/import')}>Importer le catalogue</Button> : undefined} />
+          : <EmptyState icon="search" title="Aucun article ne correspond" description="Essayez une autre référence ou un autre nom." />} />
     </div>
   );
 }
