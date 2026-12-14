@@ -13,6 +13,7 @@ import { registerCatalogue } from './routes/catalogue.js';
 import { registerProduction } from './routes/production.js';
 import { registerImports } from './routes/imports.js';
 import { registerSettings } from './routes/settings.js';
+import { registerSales } from './routes/sales.js';
 
 const ROLES = [
   'direction', 'commercial', 'adv', 'compta', 'marketing',
@@ -98,6 +99,7 @@ export function buildApp(opts: { jwtSecret: string; logger?: boolean }) {
       await db.query('SELECT seed_default_permissions($1)', [brandId]);
       await db.query(`INSERT INTO channels (brand_id, code, name) VALUES
         ($1, 'FRANCE', 'France B2B'), ($1, 'EXPORT', 'Export distributeurs'), ($1, 'WEB', 'E-commerce')`, [brandId]);
+      await db.query(`INSERT INTO locations (brand_id, code, name, kind) VALUES ($1, 'DEPOT', 'Entrepôt principal', 'warehouse')`, [brandId]);
       await db.query(`INSERT INTO audit_log (brand_id, actor_id, entity, entity_id, action) VALUES ($1, $2, 'brand', $1, 'signup')`,
         [brandId, userId]);
     });
@@ -194,6 +196,7 @@ export function buildApp(opts: { jwtSecret: string; logger?: boolean }) {
   registerProduction(app, { auth, ctx, need });
   registerImports(app, { auth, ctx, need });
   registerSettings(app, { auth, ctx, need });
+  registerSales(app, { auth, ctx, need });
 
   // Écrans : le build Vite (web/dist) est servi par la même application, donc même domaine et pas de CORS.
   // La navigation passe par l'ancre (#/catalogue), le serveur n'a que index.html et les fichiers du build à servir.

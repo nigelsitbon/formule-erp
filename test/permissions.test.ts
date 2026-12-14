@@ -38,7 +38,6 @@ beforeAll(async () => {
   await call(dir, 'POST', '/products/POT/suppliers', { vendorCode: 'VERRE', unitPrice: 0.5 });
   await call(dir, 'POST', '/boms', { productSku: 'PF', subcontractorCode: 'FAC', processingCost: 1, lines: [{ componentSku: 'POT', qty: 1 }] });
   await call(dir, 'PUT', '/channel-prices', { channelCode: 'FRANCE', productSku: 'PF', unitPrice: 9 });
-  await call(dir, 'POST', '/locations', { code: 'DEPOT', name: 'Dépôt', kind: 'warehouse' });
   await call(dir, 'POST', '/stock/adjustments', { sku: 'PF', locationCode: 'DEPOT', qty: 10, reason: 'stock de départ' });
 });
 
