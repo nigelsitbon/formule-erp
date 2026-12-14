@@ -3,7 +3,10 @@ import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import fastifyJwt from '@fastify/jwt';
 import { z } from 'zod';
 import { hashPassword, verifyPassword } from './auth.js';
+import { HttpError } from './errors.js';
 import { getPool, withContext } from './db/pool.js';
+import { registerCatalogue } from './routes/catalogue.js';
+import { registerProduction } from './routes/production.js';
 
 const ROLES = [
   'direction', 'commercial', 'adv', 'compta', 'marketing',
@@ -11,6 +14,13 @@ const ROLES = [
 ] as const;
 
 interface Session { userId: string; brandId: string; roles: string[] }
+
+export interface Guards {
+  auth: (req: FastifyRequest, reply: FastifyReply) => Promise<unknown>;
+  ctx: (req: FastifyRequest) => { brandId: string; userId: string };
+}
+
+export { HttpError };
 
 declare module '@fastify/jwt' {
   interface FastifyJWT { payload: Session; user: Session }
@@ -30,6 +40,7 @@ export function buildApp(opts: { jwtSecret: string; logger?: boolean }) {
   const ctx = (req: FastifyRequest) => ({ brandId: req.user.brandId, userId: req.user.userId });
 
   app.setErrorHandler((err, _req, reply) => {
+    if (err instanceof HttpError) return reply.code(err.status).send({ error: err.message });
     if (err instanceof z.ZodError) return reply.code(400).send({ error: 'Données invalides', details: err.issues });
     const code = (err as { code?: string }).code;
     if (code === '23505') return reply.code(409).send({ error: 'Existe déjà' });
@@ -153,6 +164,9 @@ export function buildApp(opts: { jwtSecret: string; logger?: boolean }) {
         [p.code, p.name, p.roles, p.country ?? null, p.currency, p.channelCode ?? null, p.email ?? null])).rows[0]);
     return reply.code(201).send(row);
   });
+
+  registerCatalogue(app, { auth, ctx });
+  registerProduction(app, { auth, ctx });
 
   return app;
 }
