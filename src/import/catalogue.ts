@@ -137,10 +137,13 @@ export async function importCatalogue(db: pg.PoolClient, sheets: Sheets): Promis
   }
 
   await each('Prix', rowsOf(sheets, 'Prix', {
-    sku: ['produit', 'sku', 'reference'], channel: ['canal'], price: ['prix ht', 'prix'],
+    sku: ['produit', 'sku', 'reference'], channel: ['canal'], price: ['prix ht', 'prix'], ttc: ['prix ttc'], vat: ['tva', 'tva %'],
   }), async (r) => {
-    const price = number(r.get('price'), 'prix');
-    if (price === undefined) throw new Error('prix obligatoire');
+    // Les prix sont stockés HT. Un prix public TTC est accepté et ramené en HT (TVA 20 % par défaut).
+    const ttc = number(r.get('ttc'), 'prix TTC');
+    const vat = number(r.get('vat'), 'TVA') ?? 20;
+    const price = number(r.get('price'), 'prix') ?? (ttc === undefined ? undefined : Math.round((ttc / (1 + vat / 100)) * 100) / 100);
+    if (price === undefined) throw new Error('prix HT ou prix TTC obligatoire');
     await setChannelPrice(db, r.get('channel').toUpperCase(), r.get('sku'), price);
     count('prix');
   });

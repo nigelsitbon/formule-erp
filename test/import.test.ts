@@ -41,7 +41,7 @@ describe('import Excel du catalogue', () => {
   it("la simulation vérifie tout sans rien enregistrer", async () => {
     const res = await upload(file, '?dryRun=true');
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toMatchObject({ ok: true, saved: false, counts: { tiers: 2, produits: 2, achats: 1, nomenclatures: 1, prix: 2, stock: 1 } });
+    expect(res.json()).toMatchObject({ ok: true, saved: false, counts: { tiers: 2, produits: 2, achats: 1, nomenclatures: 1, prix: 3, stock: 1 } });
     const products = await app.inject({ method: 'GET', url: '/products', headers: { authorization: `Bearer ${token}` } });
     expect(products.json()).toEqual([]);
   });
