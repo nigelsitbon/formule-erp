@@ -113,3 +113,16 @@ select.app-cell { appearance: auto; }
 .app-steps { margin: var(--space-2) 0 0; padding-left: 1.2em; display: flex; flex-direction: column; gap: 4px; }
 .app-rules > section > .fm-field { max-width: 360px; }
 .app-recode { padding: var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); }
+
+/* Offres de gratuité sur un devis */
+.app-offers { display: flex; flex-direction: column; gap: var(--space-2); padding: 12px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.app-offers__row { display: flex; align-items: center; gap: 12px; min-height: 32px; }
+.app-offers__row .fm-btn { margin-left: auto; }
+
+/* Règles de gratuité */
+.app-rulesentence { font-size: 1.05rem; padding: 14px 16px; background: var(--sunken); border-radius: var(--radius-md); }
+.app-rulesentence strong { font-weight: 600; }
+.app-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.app-chip { border: 1px solid var(--line); background: transparent; border-radius: 999px; padding: 4px 12px; font: inherit; font-size: .9rem; cursor: pointer; color: inherit; }
+.app-chip[aria-pressed="true"] { background: var(--ink); color: var(--on-ink); border-color: transparent; }
+.app-chip:disabled { cursor: default; opacity: .6; }

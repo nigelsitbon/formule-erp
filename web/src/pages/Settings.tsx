@@ -6,6 +6,7 @@ import { go, type Me } from '../App';
 import { roleLabel } from './Home';
 import { ImportWizard } from './ImportWizard';
 import { BrandRules } from './BrandRules';
+import { FreeGoodsRules } from './FreeGoodsRules';
 
 const ROLES = ['direction', 'commercial', 'adv', 'compta', 'marketing', 'supply', 'appro', 'stock', 'ecommerce', 'reglementaire'];
 const DOMAIN: Record<string, string> = {
@@ -19,6 +20,7 @@ export function Settings({ me, tab, onChanged }: { me: Me; tab?: string; onChang
   const tabs = [
     ...(canEdit ? [{ id: 'import', label: 'Import Excel' }] : []),
     { id: 'articles', label: 'Articles et coûts' },
+    ...(me.permissions.sales !== 'none' ? [{ id: 'gratuites', label: 'Gratuités' }] : []),
     { id: 'membres', label: 'Membres' },
     { id: 'droits', label: 'Droits par rôle' },
   ];
@@ -29,6 +31,7 @@ export function Settings({ me, tab, onChanged }: { me: Me; tab?: string; onChang
       <Tabs label="Sections des paramètres" items={tabs} value={current} onChange={(id: string) => go(`parametres/${id}`)} />
       {current === 'import' && <ImportWizard />}
       {current === 'articles' && <BrandRules canEdit={canEdit} />}
+      {current === 'gratuites' && <FreeGoodsRules canEdit={me.permissions.sale_prices === 'edit'} />}
       {current === 'membres' && <Members me={me} canEdit={canEdit} />}
       {current === 'droits' && <Matrix canEdit={canEdit} onChanged={onChanged} />}
     </div>

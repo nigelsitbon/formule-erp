@@ -93,7 +93,8 @@ interface OrderDetail {
   number: string; status: Status; ordered_on: string; customer: string; customer_name: string; country: string | null; channel: string; location: string;
   external_ref: string | null; notes: string | null; salesperson: string | null; total_net: number; total_tax: number; total_gross: number; to_invoice: boolean;
   lines: { seq: number; sku: string; name: string; qty: string; qty_shipped: string; qty_cancelled: string; qty_reserved: string; qty_backorder: number; qty_invoiced: string;
-    available: string; unit_price: string; discount_percent: string; is_free: boolean; vat_rate: string; amount_net: number }[];
+    available: string; unit_price: string; discount_percent: string; is_free: boolean; free_rule: string | null; free_rule_id: string | null; vat_rate: string; amount_net: number }[];
+  free_goods: { hints: { ruleId: string; rule: string; message: string }[]; off: { id: string; name: string }[] };
   shipments: { number: string; shipped_on: string; lines: { sku: string; lot: string | null; qty: string }[] }[];
   invoices: { number: string; issued_on: string; due_on: string; total_gross: string; balance: string }[];
 }
@@ -107,7 +108,7 @@ function OrderForm({ me, existing }: { me: Me; existing?: OrderDetail }) {
   const [notes, setNotes] = React.useState(existing?.notes ?? '');
   const [catalogue, setCatalogue] = React.useState<CatItem[]>([]);
   const [lines, setLines] = React.useState<Draft[]>(existing
-    ? [...existing.lines.map((l) => ({ sku: l.sku, qty: String(Number(l.qty)), discount: l.is_free || !Number(l.discount_percent) ? '' : String(Number(l.discount_percent)), free: l.is_free })), emptyLine()]
+    ? [...existing.lines.filter((l) => !l.free_rule).map((l) => ({ sku: l.sku, qty: String(Number(l.qty)), discount: l.is_free || !Number(l.discount_percent) ? '' : String(Number(l.discount_percent)), free: l.is_free })), emptyLine()]
     : [emptyLine()]);
   const [error, setError] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
@@ -218,6 +219,8 @@ function OrderForm({ me, existing }: { me: Me; existing?: OrderDetail }) {
       </div>
       {filled.some((l) => l.item && l.q > Number(l.item.available)) &&
         <p className="app-muted">Les quantités en orange dépassent le disponible : à la confirmation, le manque restera en reliquat.</p>}
+      <p className="app-muted app-small">Les gratuités de vos offres (6+1…) s'ajoutent toutes seules à l'enregistrement, selon les règles de Paramètres › Gratuités.
+        La case « Gratuit » sert aux gestes commerciaux ponctuels.</p>
 
       <div className="app-totals">
         <DataList items={[
@@ -270,9 +273,9 @@ function OrderPage({ me, number }: { me: Me; number: string }) {
   const load = React.useCallback(() => api<OrderDetail>(`/orders/${number}`).then(setO).catch((e) => setError(e.message)), [number]);
   React.useEffect(() => { void load(); setEditing(false); }, [load]);
 
-  async function act(path: string, after?: (r: { number?: string }) => void) {
+  async function act(path: string, after?: (r: { number?: string }) => void, json?: object) {
     setBusy(true); setError(null);
-    try { const r = await api<OrderDetail & { number: string }>(`/orders/${number}/${path}`, { method: 'POST' }); if (after) after(r); else setO(r); }
+    try { const r = await api<OrderDetail & { number: string }>(`/orders/${number}/${path}`, { method: 'POST', ...(json ? { json } : {}) }); if (after) after(r); else setO(r); }
     catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }
   if (!o) return <div className="app-page">{error ? <Alert tone="negative">{error}</Alert> : <PageHeader title={number} description="Chargement…" />}</div>;
@@ -311,9 +314,12 @@ function OrderPage({ me, number }: { me: Me; number: string }) {
         ...(o.notes ? [{ label: 'Note', value: o.notes }] : []),
       ]} />
 
+      {o.status === 'draft' && <FreeGoodsBar o={o} canSell={canSell} busy={busy}
+        toggle={(rule, off) => act('free-goods', undefined, { rule, off })} />}
+
       <Table density="compact" rowKey="seq" rows={o.lines} columns={[
         { key: 'sku', label: 'Référence', mono: true },
-        { key: 'name', label: 'Désignation', primary: true, render: (l: OrderDetail['lines'][number]) => <span className="app-row">{l.name}{l.is_free && <Badge tone="accent">Gratuit</Badge>}</span> },
+        { key: 'name', label: 'Désignation', primary: true, render: (l: OrderDetail['lines'][number]) => <span className="app-row">{l.name}{l.free_rule ? <Badge tone="accent">Offert · {l.free_rule}</Badge> : l.is_free && <Badge tone="accent">Gratuit</Badge>}</span> },
         { key: 'qty', label: 'Commandé', align: 'right' as const, mono: true, render: (l: OrderDetail['lines'][number]) => qty(l.qty) },
         ...(o.status === 'draft' ? [{ key: 'available', label: 'Dispo', align: 'right' as const, mono: true, render: (l: OrderDetail['lines'][number]) => qty(l.available) }] : [
           { key: 'qty_reserved', label: 'Réservé', align: 'right' as const, mono: true, render: (l: OrderDetail['lines'][number]) => qty(l.qty_reserved) },
@@ -473,5 +479,26 @@ function CreditForm({ inv, onClose, onDone }: { inv: InvoiceDetail; onClose: () 
         {restock && <Input name="location" label="Entrepôt de retour (code)" placeholder="Laissez vide pour l'entrepôt principal" />}
       </form>
     </Panel>
+  );
+}
+
+// Offres appliquées d'office au devis, conseils pour atteindre la tranche suivante, et offres retirées.
+function FreeGoodsBar({ o, canSell, busy, toggle }: { o: OrderDetail; canSell: boolean; busy: boolean; toggle: (rule: string, off: boolean) => void }) {
+  const applied = [...new Map(o.lines.filter((l) => l.free_rule_id).map((l) => [l.free_rule_id!, l.free_rule!])).entries()];
+  if (!applied.length && !o.free_goods.hints.length && !o.free_goods.off.length) return null;
+  return (
+    <div className="app-offers">
+      {applied.map(([id, name]) => (
+        <div key={id} className="app-offers__row">
+          <Badge tone="accent">Offre appliquée</Badge><span>{name}</span>
+          {canSell && <Button size="sm" variant="ghost" disabled={busy} onClick={() => toggle(id, true)}>Retirer de ce devis</Button>}
+        </div>))}
+      {o.free_goods.off.map((r) => (
+        <div key={r.id} className="app-offers__row app-muted">
+          <Badge>Retirée</Badge><span>{r.name}</span>
+          {canSell && <Button size="sm" variant="ghost" disabled={busy} onClick={() => toggle(r.id, false)}>Remettre</Button>}
+        </div>))}
+      {o.free_goods.hints.map((h, i) => <div key={i} className="app-offers__row app-offers__hint"><Badge tone="warning">Conseil</Badge><span>{h.message}</span></div>)}
+    </div>
   );
 }

@@ -16,6 +16,7 @@ import { registerSettings } from './routes/settings.js';
 import { registerBoms } from './routes/boms.js';
 import { KINDS, loadSettings, nextCode, saveSettings } from './brand-settings.js';
 import { registerSales } from './routes/sales.js';
+import { registerFreeGoods } from './routes/free-goods.js';
 
 const ROLES = [
   'direction', 'commercial', 'adv', 'compta', 'marketing',
@@ -237,6 +238,7 @@ export function buildApp(opts: { jwtSecret: string; logger?: boolean }) {
   registerSettings(app, { auth, ctx, need });
   registerSales(app, { auth, ctx, need });
   registerBoms(app, { auth, ctx, need });
+  registerFreeGoods(app, { auth, ctx, need });
 
   // Écrans : le build Vite (web/dist) est servi par la même application, donc même domaine et pas de CORS.
   // La navigation passe par l'ancre (#/catalogue), le serveur n'a que index.html et les fichiers du build à servir.

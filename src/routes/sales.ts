@@ -5,6 +5,7 @@ import type { Guards } from '../app.js';
 import { withContext } from '../db/pool.js';
 import { HttpError } from '../errors.js';
 import { allows } from '../permissions.js';
+import { applyFreeGoods, freeGoodsInfo } from '../free-goods.js';
 
 // Circuit de vente : devis → commande confirmée (stock réservé par lot, plus ancien lot d'abord)
 // → envois partiels (sortie de stock, reliquat) → facture des quantités envoyées → avoir → encaissement.
@@ -20,6 +21,8 @@ const lineInput = z.object({
   discountPercent: num.refine((x) => x >= 0 && x <= 100).optional(),
   free: z.boolean().optional(),
   unitPrice: num.refine((x) => x >= 0).optional(),
+  // Ligne offerte par une règle de gratuité : renvoyée telle quelle par l'écran, elle est recalculée.
+  rule: z.string().optional(),
 });
 const orderInput = z.object({
   customer: z.string().min(1),
@@ -73,7 +76,7 @@ async function channelFor(db: pg.PoolClient, code: string | undefined, fallback:
 async function writeLines(db: pg.PoolClient, orderId: string, channelId: string, vat: number, lines: z.infer<typeof lineInput>[], canSetPrice: boolean) {
   await db.query('DELETE FROM sales_order_lines WHERE order_id = $1', [orderId]);
   let seq = 0;
-  for (const l of lines) {
+  for (const l of lines.filter((x) => !x.rule)) {
     const p = (await db.query<{ id: string; name: string; active: boolean }>('SELECT id, name, active FROM products WHERE sku = $1 OR lower(legacy_ref) = lower($1) ORDER BY (sku = $1) DESC LIMIT 1', [l.sku])).rows[0];
     if (!p) throw new HttpError(404, `Article inconnu : ${l.sku}`);
     const listed = (await db.query<{ unit_price: string }>(
@@ -87,6 +90,7 @@ async function writeLines(db: pg.PoolClient, orderId: string, channelId: string,
        VALUES (app_brand(), $1, $2, $3, $4, $5, $6, $7, $8)`,
       [orderId, ++seq, p.id, l.qty, price, l.free ? 100 : (l.discountPercent ?? 0), !!l.free, vat]);
   }
+  await applyFreeGoods(db, orderId);
 }
 
 async function lockOrder(db: pg.PoolClient, number: string) {
@@ -129,11 +133,12 @@ async function orderDetail(db: pg.PoolClient, number: string) {
      LEFT JOIN locations l ON l.id = o.location_id LEFT JOIN users u ON u.id = o.salesperson_id WHERE o.number = $1`, [number])).rows[0];
   if (!o) throw new HttpError(404, `Commande inconnue : ${number}`);
   const lines = (await db.query(
-    `SELECT l.seq, p.sku, p.name, l.qty, l.qty_shipped, l.qty_cancelled, l.unit_price, l.discount_percent, l.is_free, l.vat_rate,
+    `SELECT l.seq, p.sku, p.name, fr.id AS free_rule_id, fr.name AS free_rule, l.qty, l.qty_shipped, l.qty_cancelled, l.unit_price, l.discount_percent, l.is_free, l.vat_rate,
             COALESCE((SELECT SUM(qty) FROM stock_reservations r WHERE r.order_line_id = l.id), 0) AS qty_reserved,
             COALESCE((SELECT SUM(available) FROM stock_available a WHERE a.product_id = l.product_id AND a.location_id = $2), 0) AS available,
             COALESCE((SELECT SUM(il.qty) FROM invoice_lines il JOIN shipment_lines sl ON sl.id = il.shipment_line_id WHERE sl.order_line_id = l.id), 0) AS qty_invoiced
-     FROM sales_order_lines l JOIN products p ON p.id = l.product_id WHERE l.order_id = $1 ORDER BY l.seq`,
+     FROM sales_order_lines l JOIN products p ON p.id = l.product_id LEFT JOIN free_goods_rules fr ON fr.id = l.free_rule_id
+     WHERE l.order_id = $1 ORDER BY l.seq`,
     [o.id, o.location_id])).rows
     .map((l) => {
       const qty = Number(l.qty);
@@ -157,7 +162,7 @@ async function orderDetail(db: pg.PoolClient, number: string) {
     `SELECT COUNT(*) AS n FROM shipment_lines sl JOIN shipments s ON s.id = sl.shipment_id
      WHERE s.order_id = $1 AND NOT EXISTS (SELECT 1 FROM invoice_lines il WHERE il.shipment_line_id = sl.id)`, [o.id])).rows[0]!.n;
   return { ...head, total_net: totalNet, total_tax: totalTax, total_gross: round2(totalNet + totalTax),
-    to_invoice: Number(toInvoice) > 0, lines, shipments, invoices };
+    to_invoice: Number(toInvoice) > 0, lines, shipments, invoices, free_goods: await freeGoodsInfo(db, o.id) };
 }
 
 async function invoiceDetail(db: pg.PoolClient, number: string) {
@@ -251,6 +256,21 @@ export function registerSales(app: FastifyInstance, { ctx, need }: Guards) {
         [o.id, c.id, ch, await warehouse(db, b.location), b.externalRef ?? null, b.requestedOn ?? null, b.notes ?? null]);
       await writeLines(db, o.id, ch, vatFor(c.country), b.lines, canSetPrice);
       await audit(db, 'sales_order', o.id, 'update');
+      return orderDetail(db, o.number);
+    });
+  });
+
+  // Retirer (ou remettre) une offre sur un devis : le commercial garde la main, le journal garde la trace.
+  app.post('/orders/:number/free-goods', { preHandler: need('edit', 'sales') }, async (req) => {
+    const b = z.object({ rule: z.string().uuid(), off: z.boolean() }).parse(req.body);
+    return withContext(ctx(req), async (db) => {
+      const o = await lockOrder(db, (req.params as { number: string }).number);
+      if (o.status !== 'draft') throw new HttpError(409, 'Commande déjà confirmée : ses gratuités ne changent plus');
+      await db.query(
+        `UPDATE sales_orders SET free_rules_off = CASE WHEN $2 THEN array(SELECT DISTINCT unnest(free_rules_off || $3::uuid))
+                                                       ELSE array_remove(free_rules_off, $3::uuid) END WHERE id = $1`, [o.id, b.off, b.rule]);
+      await applyFreeGoods(db, o.id);
+      await audit(db, 'sales_order', o.id, b.off ? 'free_goods_off' : 'free_goods_on', { rule: b.rule });
       return orderDetail(db, o.number);
     });
   });
