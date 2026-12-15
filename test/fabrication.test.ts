@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import pg from 'pg';
 import { buildApp } from '../src/app.js';
 import { migrate } from '../src/db/migrate.js';
-import { closePool, getPool } from '../src/db/pool.js';
+import { closePool, getPool, withContext } from '../src/db/pool.js';
 
 // Scénario d'une petite marque sans usine, sur le modèle de LSDS Lab (chiffres de test).
 const url = process.env.TEST_DATABASE_URL ?? 'postgres://formule:formule@localhost:5432/formule_test';
@@ -109,5 +109,24 @@ describe('ordre de fabrication chez le façonnier', () => {
     expect(qty('CAPOT100')).toBe(20);                      // 1000 × 980/1000 consommés
     expect(stock.find((s: { sku: string }) => s.sku === 'SN100').lot).toBe('L2612A');
     expect((await call('POST', `/production-orders/${of.number}/complete`, { qtyProduced: 1, lotCode: 'X', finishedOn: '2026-12-14' })).statusCode).toBe(409);
+  });
+});
+
+describe('écart d’inventaire et perte constatée', () => {
+  it("une perte exige le procès-verbal et reste distincte d'un écart d'inventaire", async () => {
+    // Sans constat : refusée
+    const sans = await call('POST', '/stock/adjustments', { sku: 'POT100', locationCode: 'FAC-PCA', qty: -5, reason: 'casse', type: 'loss' });
+    expect(sans.statusCode).toBe(400);
+    // Une perte ne peut pas être une entrée
+    const entree = await call('POST', '/stock/adjustments', { sku: 'POT100', locationCode: 'FAC-PCA', qty: 5, reason: 'casse',
+      type: 'loss', proofRef: 'PV-12', proofDate: '2026-12-15' });
+    expect(entree.statusCode).toBe(400);
+    await ok('POST', '/stock/adjustments', { sku: 'POT100', locationCode: 'FAC-PCA', qty: -5, reason: 'casse au déchargement',
+      type: 'loss', proofRef: 'PV-12', proofDate: '2026-12-15' });
+    await ok('POST', '/stock/adjustments', { sku: 'POT100', locationCode: 'FAC-PCA', qty: 2, reason: 'recomptage inventaire' });
+    const { brandId, userId } = JSON.parse(Buffer.from(token.split('.')[1]!, 'base64url').toString());
+    const kinds = await withContext({ brandId, userId }, (db) => db.query(`SELECT m.kind::text AS kind, m.proof_ref FROM stock_movements m JOIN products p ON p.id = m.product_id
+      WHERE p.sku = 'POT100' AND m.reason IN ('casse au déchargement', 'recomptage inventaire') ORDER BY m.id`));
+    expect(kinds.rows).toEqual([{ kind: 'loss', proof_ref: 'PV-12' }, { kind: 'adjustment', proof_ref: null }]);
   });
 });

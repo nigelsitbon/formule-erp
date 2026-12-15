@@ -56,6 +56,14 @@ Chaque passage est tracé dans `import_runs` ; ses anomalies dans `data_issues` 
 
 Le miroir BC Explorer n'a ni lots, ni dépôt sur les écritures, ni unités de mesure secondaires, ni nomenclatures de production. Pages BC à publier en lecture (Valentin ou Apogea) : 38 écritures article, 99000786/99000788 nomenclatures, 5404 unités, 31 fiche article (douane, origine, poids), 7001 prix, 300 adresses de livraison. La façon récente n'est pas dans les OF (facturée par le façonnier) : à reprendre des factures d'achat.
 
+## Ajustements BC (réponse de Jeanne, 15/12/2026)
+
+Les écritures d'ajustement T1, T2… de BC sont les **transferts Axelis → Le Roy** (sortie Axelis, entrée Le Roy), pas des pertes. La reprise ne copie que les soldes, donc elles n'ont pas d'effet ; si l'historique est repris un jour, elles deviennent des paires `transfer_out` / `transfer_in`.
+
+Dans Formule, un mouvement manuel a deux natures distinctes (`POST /stock/adjustments`, champ `type`) :
+- `inventory` (défaut) : écart d'inventaire, en plus ou en moins, raison obligatoire. Aucune écriture comptable : seule la valorisation du stock change.
+- `loss` : perte constatée (casse, vol, destruction). Sortie uniquement, avec le n° et la date du procès-verbal d'huissier (`proof_ref`, `proof_date`), vérifiés aussi par la base (migration 0015).
+
 ## Tests
 
 `test/reprise-bc.test.ts` : règles sur un jeu fictif, essai à blanc vs chargement, rejeu sans effet, rapport, lecture d'un faux schéma miroir.

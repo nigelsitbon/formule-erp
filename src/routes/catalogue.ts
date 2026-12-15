@@ -254,17 +254,25 @@ export function registerCatalogue(app: FastifyInstance, { auth, ctx, need }: Gua
          ORDER BY p.sku, l.code, lo.code`, [q.location ?? null, q.sku ?? null])).rows);
   });
 
-  // Ajustement de stock (inventaire, stock de départ) : la raison est obligatoire, la base le vérifie aussi.
+  // Mouvement manuel de stock. Deux natures, à ne pas confondre :
+  //  - inventory : écart d'inventaire (en plus ou en moins), raison obligatoire, sans écriture comptable ;
+  //  - loss : perte constatée (casse, vol, destruction), sortie seulement, avec la référence et la date du constat d'huissier.
   app.post('/stock/adjustments', { preHandler: need('edit', 'stock') }, async (req, reply) => {
     const a = z.object({ sku: z.string(), locationCode: z.string(), qty: num.refine((x) => x !== 0),
-      lotCode: z.string().optional(), reason: z.string().min(3) }).parse(req.body);
+      lotCode: z.string().optional(), reason: z.string().min(3),
+      type: z.enum(['inventory', 'loss']).default('inventory'),
+      proofRef: z.string().min(1).optional(), proofDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() })
+      .refine((x) => x.type !== 'loss' || x.qty < 0, { message: 'Une perte est une sortie : quantité négative.' })
+      .refine((x) => x.type !== 'loss' || (x.proofRef && x.proofDate), { message: 'Une perte doit être constatée : n° et date du procès-verbal obligatoires.' })
+      .parse(req.body);
     await withContext(ctx(req), async (db) => {
       const pid = await productId(db, a.sku);
       const loc = (await db.query<{ id: string }>('SELECT id FROM locations WHERE code = $1', [a.locationCode])).rows[0];
       if (!loc) throw new HttpError(404, `Emplacement inconnu : ${a.locationCode}`);
       const lot = a.lotCode ? await ensureLot(db, pid, a.lotCode) : null;
-      await db.query(`INSERT INTO stock_movements (brand_id, product_id, location_id, lot_id, qty, kind, reason, created_by)
-                      VALUES (app_brand(), $1, $2, $3, $4, 'adjustment', $5, app_user())`, [pid, loc.id, lot, a.qty, a.reason]);
+      await db.query(`INSERT INTO stock_movements (brand_id, product_id, location_id, lot_id, qty, kind, reason, proof_ref, proof_date, created_by)
+                      VALUES (app_brand(), $1, $2, $3, $4, $5, $6, $7, $8, app_user())`,
+        [pid, loc.id, lot, a.qty, a.type === 'loss' ? 'loss' : 'adjustment', a.reason, a.proofRef ?? null, a.proofDate ?? null]);
     });
     return reply.code(201).send({ ok: true });
   });
