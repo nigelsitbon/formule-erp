@@ -205,7 +205,7 @@ export function registerCatalogue(app: FastifyInstance, { auth, ctx, need }: Gua
       const engine = seeComposition ? await CostEngine.load(db, settings) : null;
       const batch = settings.costing.defaultBatch;
       const boms = !seeComposition ? undefined : (await db.query(
-        `SELECT b.id, b.version, b.name, s.code AS subcontractor, b.processing_cost,
+        `SELECT b.id, b.version, b.name, s.code AS subcontractor, b.processing_cost, b.source, b.confidence,
                 (SELECT json_agg(json_build_object('sku', p.sku, 'name', p.name, 'kind', p.kind, 'qty', l.qty, 'unit', l.unit,
                          'unitPrice', ps.unit_price) ORDER BY p.sku)
                    FROM bom_lines l JOIN products p ON p.id = l.component_id
@@ -220,9 +220,10 @@ export function registerCatalogue(app: FastifyInstance, { auth, ctx, need }: Gua
           // Prix de chaque composant au coût cumulé (un produit fini dans un coffret vaut son propre coût de revient)
           const priced = (lines ?? []).map((l: { sku: string; qty: number }) => {
             const a = engine!.bySku.get(l.sku)!;
-            return { ...l, unitPrice: engine!.productCost(a.id, engine!.perUnit(bom, { qty: Number(l.qty), scrapPct: 0 }) * batch).unit };
+            const pc = engine!.productCost(a.id, engine!.perUnit(bom, { qty: Number(l.qty), scrapPct: 0 }) * batch);
+            return { ...l, unitPrice: pc.unit, priceFrom: pc.via };
           });
-          return { ...b, processing_cost, components_cost: (c.unit ?? 0) - Number(processing_cost), unit_cost: c.unit, missing_prices: c.missing, lines: priced };
+          return { ...b, processing_cost, components_cost: (c.unit ?? 0) - Number(processing_cost), unit_cost: c.unit, missing_prices: c.missing, recorded_prices: c.recorded ?? 0, lines: priced };
         });
       const refCost = seeCosts && engine && boms?.length ? engine.productCost(product.id, batch).unit : null;
       const prices = !allows(p, 'sale_prices', 'view') ? undefined : (await db.query(

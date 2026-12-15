@@ -4,7 +4,7 @@ import { z } from 'zod';
 // Réglages de la marque. Chaque marque a ses règles : codification, coût de référence, prix conseillés.
 // Le document stocké ne contient que ce qui a été changé ; le reste vient des valeurs par défaut ci-dessous.
 
-export const KINDS = ['finished', 'kit', 'bulk', 'raw_material', 'packaging', 'service'] as const;
+export const KINDS = ['finished', 'kit', 'bulk', 'raw_material', 'packaging', 'marketing', 'service'] as const;
 export type Kind = (typeof KINDS)[number];
 
 const codeRule = z.object({ prefix: z.string().regex(/^[A-Z0-9]{0,6}$/), digits: z.number().int().min(3).max(8) });
@@ -39,6 +39,7 @@ export const DEFAULTS: BrandSettings = {
       bulk: { prefix: 'VR', digits: 5 },
       raw_material: { prefix: 'MP', digits: 5 },
       packaging: { prefix: 'AC', digits: 5 },
+      marketing: { prefix: 'OM', digits: 5 },
       service: { prefix: 'SV', digits: 5 },
     },
   },

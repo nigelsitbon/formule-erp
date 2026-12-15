@@ -259,7 +259,8 @@ export function buildApp(opts: AppOptions) {
 
   app.get('/products', { preHandler: auth }, async (req) => {
     const rows = await withContext(ctx(req), async (db) =>
-      (await db.query(`SELECT id, sku, legacy_ref, name, kind, ean, range_name, volume, volume_unit, list_price, lot_tracked, active
+      (await db.query(`SELECT id, sku, legacy_ref, name, kind, ean, range_name, volume, volume_unit, list_price, lot_tracked, active,
+                              archived_at, archive_reason
                        FROM products ORDER BY sku`)).rows);
     // Le prix catalogue suit le domaine « prix de vente », comme sur la fiche produit.
     return allows(req.access!.permissions, 'sale_prices', 'view') ? rows : rows.map(({ list_price, ...r }) => r);

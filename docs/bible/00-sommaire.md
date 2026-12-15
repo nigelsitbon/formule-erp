@@ -25,6 +25,7 @@ Tout ce qu'il faut pour reprendre le code ou se servir de l'outil, au même endr
 2. [Base de données, tenants et statuts](technique/02-base-de-donnees.md)
 3. [Sécurité des connexions](technique/03-securite-connexions.md)
 4. [Démarrer, tester, déployer](technique/04-demarrer-tester-deployer.md)
+5. [Reprise des données Business Central](technique/05-reprise-bc.md)
 
 ### Mini-tutos
 1. [Se connecter, se déconnecter, compte verrouillé](tutos/connexion.md) : tous les rôles

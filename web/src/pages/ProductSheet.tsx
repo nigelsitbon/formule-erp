@@ -4,8 +4,15 @@ import { api, euro, qty } from '../api';
 import { go, type Me } from '../App';
 import { kindLabel, kindTone } from '../kinds';
 
-interface Line { sku: string; name: string; kind?: string; qty: string; unit: string | null; unitPrice?: string | number | null }
-interface Bom { id: string; version: number; name: string | null; subcontractor: string | null; processing_cost?: string; components_cost?: string; unit_cost?: string; missing_prices?: number; lines: Line[] }
+// Confiance d'une nomenclature reprise d'un ancien logiciel (déduite des ordres de fabrication).
+const CONFIDENCE = {
+  sure: { tone: 'positive', label: 'Sûre' },
+  probable: { tone: 'neutral', label: 'Probable' },
+  to_check: { tone: 'warning', label: 'À vérifier' },
+} as const;
+
+interface Line { sku: string; name: string; kind?: string; qty: string; unit: string | null; unitPrice?: string | number | null; priceFrom?: string }
+interface Bom { id: string; version: number; name: string | null; subcontractor: string | null; processing_cost?: string; components_cost?: string; unit_cost?: string; missing_prices?: number; recorded_prices?: number; source?: string | null; confidence?: 'sure' | 'probable' | 'to_check' | null; lines: Line[] }
 interface Sheet {
   product: { sku: string; legacy_ref?: string | null; name: string; kind: string; ean: string | null; range_name: string | null; volume: string | null; volume_unit: string | null; lot_tracked: boolean };
   suppliers?: { vendor: string; vendor_name: string; vendor_ref: string | null; unit_price: string; moq: string | null; packaging: string | null; is_default: boolean }[];
@@ -40,7 +47,7 @@ export function ProductSheet({ sku }: { sku: string; me: Me }) {
   return (
     <div className="app-page">
       {back}
-      <PageHeader title={p.name} description={<span className="app-row"><span className="app-mono">{p.sku}</span>{p.legacy_ref && <span className="app-muted">ancienne réf. <span className="app-mono">{p.legacy_ref}</span></span>}<Badge tone={kindTone(p.kind)}>{kindLabel(p.kind)}</Badge></span>} />
+      <PageHeader title={p.name} description={<span className="app-row"><span className="app-mono">{p.sku}</span>{p.legacy_ref && p.legacy_ref !== p.sku && <span className="app-muted">ancienne réf. <span className="app-mono">{p.legacy_ref}</span></span>}<Badge tone={kindTone(p.kind)}>{kindLabel(p.kind)}</Badge></span>} />
       <Tabs label="Sections de la fiche" items={tabs} value={current} onChange={setTab} />
 
       {current === 'general' && <DataList items={[
@@ -59,16 +66,23 @@ export function ProductSheet({ sku }: { sku: string; me: Me }) {
             <div className="app-sectionhead">
               <h2 className="fm-text-heading">{b.subcontractor ? `Chez ${b.subcontractor}` : 'Fabrication interne'} <span className="app-muted app-mono">v{b.version}</span></h2>
               {seeCosts && <div className="app-row">
+                {b.recorded_prices ? <span title="Composants sans tarif fournisseur : leur coût enregistré dans l'ancien logiciel est utilisé en attendant.">
+                  <Badge tone="neutral">{b.recorded_prices} coût{b.recorded_prices > 1 ? 's' : ''} repris de BC</Badge></span> : null}
                 {b.missing_prices ? <Badge tone="warning">{b.missing_prices} prix manquant{b.missing_prices > 1 ? 's' : ''}</Badge> : null}
                 <span className="app-muted">Façon <span className="app-mono">{euro(b.processing_cost, 3)}</span></span>
                 <span className="fm-text-subheading">Coût de revient <span className="app-mono">{euro(b.unit_cost, 3)}</span></span>
               </div>}
             </div>
+            {b.source && <p className="app-row app-muted app-small">
+              {b.confidence && <Badge tone={CONFIDENCE[b.confidence].tone}>{CONFIDENCE[b.confidence].label}</Badge>}
+              <span>{b.source}</span>
+            </p>}
             <Table density="compact" rowKey="sku" rows={b.lines} columns={[
               { key: 'sku', label: 'Composant', mono: true, render: (l: Line) => <a className="app-rowlink" href={`#/catalogue/${encodeURIComponent(l.sku)}`}>{l.sku}</a> },
               { key: 'name', label: 'Désignation', primary: true, render: (l: Line) => <span className="app-row">{l.name}{l.kind && ['finished', 'kit', 'bulk'].includes(l.kind) && <Badge tone={kindTone(l.kind)}>{kindLabel(l.kind)}</Badge>}</span> },
               { key: 'qty', label: 'Quantité', align: 'right' as const, mono: true, render: (l: Line) => `${qty(l.qty)} ${l.unit ?? ''}` },
-              ...(b.lines.some((l) => 'unitPrice' in l) ? [{ key: 'unitPrice', label: 'Prix unitaire', align: 'right' as const, mono: true, render: (l: Line) => euro(l.unitPrice, 3) }] : []),
+              ...(b.lines.some((l) => 'unitPrice' in l) ? [{ key: 'unitPrice', label: 'Prix unitaire', align: 'right' as const, mono: true, render: (l: Line) => <span title={l.priceFrom === 'recorded' ? 'Coût repris de BC, sans tarif fournisseur' : undefined}
+                className={l.priceFrom === 'recorded' ? 'app-muted' : undefined}>{euro(l.unitPrice, 3)}{l.priceFrom === 'recorded' ? ' *' : ''}</span> }] : []),
             ]} />
           </section>
         )))}
