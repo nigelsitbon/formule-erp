@@ -205,7 +205,7 @@ export function registerCatalogue(app: FastifyInstance, { auth, ctx, need }: Gua
       const engine = seeComposition ? await CostEngine.load(db, settings) : null;
       const batch = settings.costing.defaultBatch;
       const boms = !seeComposition ? undefined : (await db.query(
-        `SELECT b.id, b.version, b.name, s.code AS subcontractor, b.processing_cost,
+        `SELECT b.id, b.version, b.name, s.code AS subcontractor, b.processing_cost, b.source, b.confidence,
                 (SELECT json_agg(json_build_object('sku', p.sku, 'name', p.name, 'kind', p.kind, 'qty', l.qty, 'unit', l.unit,
                          'unitPrice', ps.unit_price) ORDER BY p.sku)
                    FROM bom_lines l JOIN products p ON p.id = l.component_id
@@ -220,9 +220,10 @@ export function registerCatalogue(app: FastifyInstance, { auth, ctx, need }: Gua
           // Prix de chaque composant au coût cumulé (un produit fini dans un coffret vaut son propre coût de revient)
           const priced = (lines ?? []).map((l: { sku: string; qty: number }) => {
             const a = engine!.bySku.get(l.sku)!;
-            return { ...l, unitPrice: engine!.productCost(a.id, engine!.perUnit(bom, { qty: Number(l.qty), scrapPct: 0 }) * batch).unit };
+            const pc = engine!.productCost(a.id, engine!.perUnit(bom, { qty: Number(l.qty), scrapPct: 0 }) * batch);
+            return { ...l, unitPrice: pc.unit, priceFrom: pc.via };
           });
-          return { ...b, processing_cost, components_cost: (c.unit ?? 0) - Number(processing_cost), unit_cost: c.unit, missing_prices: c.missing, lines: priced };
+          return { ...b, processing_cost, components_cost: (c.unit ?? 0) - Number(processing_cost), unit_cost: c.unit, missing_prices: c.missing, recorded_prices: c.recorded ?? 0, lines: priced };
         });
       const refCost = seeCosts && engine && boms?.length ? engine.productCost(product.id, batch).unit : null;
       const prices = !allows(p, 'sale_prices', 'view') ? undefined : (await db.query(
@@ -253,17 +254,25 @@ export function registerCatalogue(app: FastifyInstance, { auth, ctx, need }: Gua
          ORDER BY p.sku, l.code, lo.code`, [q.location ?? null, q.sku ?? null])).rows);
   });
 
-  // Ajustement de stock (inventaire, stock de départ) : la raison est obligatoire, la base le vérifie aussi.
+  // Mouvement manuel de stock. Deux natures, à ne pas confondre :
+  //  - inventory : écart d'inventaire (en plus ou en moins), raison obligatoire, sans écriture comptable ;
+  //  - loss : perte constatée (casse, vol, destruction), sortie seulement, avec la référence et la date du constat d'huissier.
   app.post('/stock/adjustments', { preHandler: need('edit', 'stock') }, async (req, reply) => {
     const a = z.object({ sku: z.string(), locationCode: z.string(), qty: num.refine((x) => x !== 0),
-      lotCode: z.string().optional(), reason: z.string().min(3) }).parse(req.body);
+      lotCode: z.string().optional(), reason: z.string().min(3),
+      type: z.enum(['inventory', 'loss']).default('inventory'),
+      proofRef: z.string().min(1).optional(), proofDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() })
+      .refine((x) => x.type !== 'loss' || x.qty < 0, { message: 'Une perte est une sortie : quantité négative.' })
+      .refine((x) => x.type !== 'loss' || (x.proofRef && x.proofDate), { message: 'Une perte doit être constatée : n° et date du procès-verbal obligatoires.' })
+      .parse(req.body);
     await withContext(ctx(req), async (db) => {
       const pid = await productId(db, a.sku);
       const loc = (await db.query<{ id: string }>('SELECT id FROM locations WHERE code = $1', [a.locationCode])).rows[0];
       if (!loc) throw new HttpError(404, `Emplacement inconnu : ${a.locationCode}`);
       const lot = a.lotCode ? await ensureLot(db, pid, a.lotCode) : null;
-      await db.query(`INSERT INTO stock_movements (brand_id, product_id, location_id, lot_id, qty, kind, reason, created_by)
-                      VALUES (app_brand(), $1, $2, $3, $4, 'adjustment', $5, app_user())`, [pid, loc.id, lot, a.qty, a.reason]);
+      await db.query(`INSERT INTO stock_movements (brand_id, product_id, location_id, lot_id, qty, kind, reason, proof_ref, proof_date, created_by)
+                      VALUES (app_brand(), $1, $2, $3, $4, $5, $6, $7, $8, app_user())`,
+        [pid, loc.id, lot, a.qty, a.type === 'loss' ? 'loss' : 'adjustment', a.reason, a.proofRef ?? null, a.proofDate ?? null]);
     });
     return reply.code(201).send({ ok: true });
   });

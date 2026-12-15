@@ -1,0 +1,117 @@
+// Données brutes lues dans Business Central (via le miroir BC Explorer ou, plus tard, l'API BC).
+// Les noms suivent BC : une autre source n'a qu'à remplir ces mêmes formes pour réutiliser le nettoyage.
+
+export interface RawItem {
+  number: string;               // AR000415
+  name: string;
+  category: string;             // itemCategoryCode, ex. « PF COFFRET CORPS »
+  uom: string;                  // unité de base BC : UNITE, PIECE, KG, L, M, ML
+  type: string;                 // Inventory, Service, Non_x002D_Inventory
+  blocked: boolean;
+  gtin: string;
+  inventory: number;            // stock total BC, tous dépôts
+  unitPrice: number;
+  unitCost: number;
+  lastMove: string | null;      // date ISO du dernier mouvement de stock
+  attributes: Record<string, string>;   // Senteur, Contenance, Dangereux…
+}
+
+/** Une ligne d'OF : ce qu'un OF a produit et ce qu'il a consommé. rank 1 = OF le plus récent de l'article. */
+export interface RawOfLine {
+  of: string;
+  rank: number;
+  outputItem: string;
+  outputQty: number;
+  postedOn: string;
+  component: string;
+  consumed: number;             // quantité consommée, positive, dans l'unité de base du composant
+}
+
+export interface RawLocation { code: string; name: string; city: string | null }
+
+export interface RawVendor {
+  number: string; name: string; country: string | null; email: string | null; blocked: boolean;
+  lastActivity: string | null;  // dernière écriture fournisseur
+}
+
+export interface RawCustomer {
+  number: string; name: string; country: string | null; email: string | null; blocked: boolean;
+  lastInvoice: string | null;
+  channel: string | null;       // canal le plus fréquent de ses factures : DISTRIBEX, DISTRIBFR, VPC
+  revenue24m: number;
+}
+
+export interface RawDataset {
+  extractedAt: string;          // date de l'extraction, base du calcul d'archivage
+  items: RawItem[];
+  ofLines: RawOfLine[];
+  locations: RawLocation[];
+  vendors: RawVendor[];
+  customers: RawCustomer[];
+}
+
+// ---------------------------------------------------------------- Après nettoyage
+
+export type Kind = 'finished' | 'kit' | 'bulk' | 'raw_material' | 'packaging' | 'marketing' | 'service';
+export type StockUnit = 'u' | 'kg' | 'l' | 'm' | 'ml' | 'g';
+
+export interface Issue {
+  entity: 'article' | 'nomenclature' | 'client' | 'fournisseur' | 'emplacement' | 'stock';
+  ref: string;
+  code: string;
+  severity: 'error' | 'warning' | 'info';
+  message: string;
+}
+
+export interface CleanCategory { code: string; name: string; family: string }
+
+export interface CleanItem {
+  legacyRef: string;
+  name: string;
+  kind: Kind;
+  category: string | null;
+  unit: StockUnit;
+  volume: number | null;
+  volumeUnit: 'ml' | 'g' | null;
+  ean: string | null;
+  printedEan: string | null;
+  range: string | null;
+  flags: string[];
+  unitCost: number | null;
+  listPrice: number | null;
+  stock: number;
+  lotTracked: boolean;
+  archived: boolean;
+  archiveReason: string | null;
+}
+
+export interface CleanBomLine { component: string; qty: number; unit: StockUnit; scrapPct: number }
+export interface CleanBom {
+  product: string;
+  lines: CleanBomLine[];
+  processingCost: number;       // façon : services consommés par l'OF (ex. « FABRICATION CR »), ramenés à l'unité
+  source: string;
+  confidence: 'sure' | 'probable' | 'to_check';
+}
+
+export interface CleanParty {
+  code: string; name: string; roles: string[]; country: string | null; email: string | null;
+  channel: string | null; archived: boolean; archiveReason: string | null;
+}
+
+export interface CleanLocation {
+  code: string; name: string; kind: 'warehouse' | 'subcontractor' | 'consignment' | 'defective' | 'transit' | 'store' | 'virtual';
+  party: string | null; archived: boolean; archiveReason: string | null;
+}
+
+export interface Excluded { entity: Issue['entity']; ref: string; reason: string }
+
+export interface CleanDataset {
+  categories: CleanCategory[];
+  items: CleanItem[];
+  boms: CleanBom[];
+  parties: CleanParty[];
+  locations: CleanLocation[];
+  excluded: Excluded[];
+  issues: Issue[];
+}

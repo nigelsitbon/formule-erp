@@ -1,5 +1,5 @@
 // Types d'article : libellé, rôle expliqué en une phrase, exemple, réglages par défaut.
-export type Kind = 'finished' | 'kit' | 'bulk' | 'raw_material' | 'packaging' | 'service';
+export type Kind = 'finished' | 'kit' | 'bulk' | 'raw_material' | 'packaging' | 'marketing' | 'service';
 
 export const KINDS: { id: Kind; label: string; plural: string; short: string; icon: string; what: string; example: string; unit: string; lot: boolean; bom: boolean }[] = [
   { id: 'finished', label: 'Produit fini', plural: 'Produits finis', short: 'PF', icon: 'package', unit: 'u', lot: true, bom: true,
@@ -12,6 +12,8 @@ export const KINDS: { id: Kind; label: string; plural: string; short: string; ic
     what: 'Un ingrédient acheté pour entrer dans un vrac. Géré au poids, suivi par lot pour la traçabilité.', example: 'Beurre de karité bio' },
   { id: 'packaging', label: 'Conditionnement', plural: 'Conditionnement', short: 'AC', icon: 'shield-check', unit: 'u', lot: false, bom: false,
     what: 'Tout ce qui habille le produit : pot, capot, étui, étiquette, notice, cale. Acheté à l\'unité, souvent au mille.', example: 'Pot verre 50 ml' },
+  { id: 'marketing', label: 'Objet marketing', plural: 'Objets marketing', short: 'OM', icon: 'file-text', unit: 'u', lot: false, bom: false,
+    what: 'Ce qui accompagne la vente sans être un produit cosmétique : PLV, flyers, catalogues, accessoires offerts.', example: 'Présentoir comptoir' },
   { id: 'service', label: 'Service', plural: 'Services', short: 'SV', icon: 'clock', unit: 'u', lot: false, bom: false,
     what: 'Une prestation sans stock : façon, macération, transport facturé.', example: 'Macération EUCP' },
 ];

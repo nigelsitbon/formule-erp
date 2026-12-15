@@ -9,9 +9,9 @@ interface Line { componentId: string; qty: number; scrapPct: number }
 interface Bom { id: string; productId: string; subcontractor: string | null; subcontractorName: string | null; version: number; processing: number; output: number; lines: Line[] }
 interface Supplier { id: string; vendor: string; vendorName: string; base: number; moq: number | null; source: string; sourceRef: string | null;
   quotedOn: string | null; validUntil: string | null; expired: boolean; expiringSoon: boolean; breaks: { min: number; price: number }[] }
-export interface Article { id: string; sku: string; legacy_ref: string | null; name: string; kind: string; unit: string }
+export interface Article { id: string; sku: string; legacy_ref: string | null; name: string; kind: string; unit: string; unit_cost: string | null }
 
-export interface Cost { unit: number | null; missing: number; expired: number; via: 'bom' | 'supplier' | 'none'; bomId?: string }
+export interface Cost { unit: number | null; missing: number; expired: number; via: 'bom' | 'supplier' | 'recorded' | 'none'; bomId?: string; recorded?: number }
 
 export class CostEngine {
   private memo = new Map<string, Cost>();
@@ -26,7 +26,7 @@ export class CostEngine {
   static async load(db: pg.PoolClient, settings: BrandSettings): Promise<CostEngine> {
     const days = settings.costing.quoteWarningDays;
     const [arts, bomRows, lineRows, supRows, breakRows] = await Promise.all([
-      db.query<Article>(`SELECT id, sku, legacy_ref, name, kind::text AS kind, unit FROM products`),
+      db.query<Article>(`SELECT id, sku, legacy_ref, name, kind::text AS kind, unit, unit_cost FROM products`),
       db.query(`SELECT b.id, b.product_id, b.version, b.processing_cost, b.output_qty, s.code AS sub, s.name AS sub_name
                 FROM boms b LEFT JOIN parties s ON s.id = b.subcontractor_id WHERE b.active`),
       db.query(`SELECT l.bom_id, l.component_id, l.qty, l.scrap_pct FROM bom_lines l JOIN boms b ON b.id = l.bom_id WHERE b.active`),
@@ -82,14 +82,16 @@ export class CostEngine {
     let total = bom.processing;
     let missing = 0;
     let expired = 0;
+    let recorded = 0;
     for (const l of bom.lines) {
       const per = this.perUnit(bom, l);
       const c = this.productCost(l.componentId, per * batch, stack);
       if (c.unit === null) missing += 1; else total += per * c.unit;
+      if (c.via === 'recorded') recorded += 1; else if (c.via === 'bom') recorded += c.recorded ?? 0;
       missing += c.via === 'bom' ? c.missing : 0;
       expired += c.expired;
     }
-    return { unit: total, missing, expired, via: 'bom' };
+    return { unit: total, missing, expired, via: 'bom', recorded };
   }
 
   // Coût unitaire d'un article acheté ou fabriqué en `qty` unités.
@@ -111,7 +113,12 @@ export class CostEngine {
     } else {
       const s = this.suppliers.get(productId);
       const unit = this.supplierPrice(productId, qty);
-      result = { unit, missing: unit === null ? 1 : 0, expired: s?.expired ? 1 : 0, via: unit === null ? 'none' : 'supplier' };
+      // Sans tarif fournisseur, le coût enregistré sur l'article (ex. coût unitaire repris de BC) sert de repli, signalé comme tel.
+      const rec = this.articles.get(productId)?.unit_cost;
+      const recorded = unit === null && rec !== null && rec !== undefined && Number(rec) > 0 ? Number(rec) : null;
+      result = recorded !== null
+        ? { unit: recorded, missing: 0, expired: 0, via: 'recorded' }
+        : { unit, missing: unit === null ? 1 : 0, expired: s?.expired ? 1 : 0, via: unit === null ? 'none' : 'supplier' };
     }
     this.memo.set(key, result);
     return result;
