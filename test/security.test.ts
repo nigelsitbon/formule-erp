@@ -131,3 +131,26 @@ describe('sécurité des connexions', () => {
     await expect(withContext({ brandId: dir.brandId }, (db) => db.query(`UPDATE audit_log SET action = 'x'`))).rejects.toThrow(/ajout seul/);
   });
 });
+
+describe('changer de marque', () => {
+  it("passe d'une marque à l'autre seulement si l'on en est membre, et ferme l'ancienne connexion", async () => {
+    const second = await app.inject({ method: 'POST', url: '/signup',
+      payload: { brandName: 'Seconde', slug: 'seconde', name: 'Dir2', email: 'dir@seconde.test', password: 'motdepasse-solide' } });
+    const t2 = second.json().token;
+    await app.inject({ method: 'PUT', url: '/settings/members', headers: { authorization: `Bearer ${t2}` },
+      payload: { email: 'dir@sure.test', name: 'Dir', roles: ['direction'] } });
+    const tok = (await login('dir@sure.test', 'motdepasse-solide')).json().token;
+    const me = (await app.inject({ method: 'GET', url: '/me', headers: { authorization: `Bearer ${tok}` } })).json();
+    expect(me.brands.map((b: { slug: string }) => b.slug).sort()).toEqual(['seconde', 'sure']);
+
+    const denied = await app.inject({ method: 'POST', url: '/switch-brand', headers: { authorization: `Bearer ${tok}` },
+      payload: { brandSlug: 'courte' } });
+    expect(denied.statusCode).toBe(403);
+    const sw = await app.inject({ method: 'POST', url: '/switch-brand', headers: { authorization: `Bearer ${tok}` },
+      payload: { brandSlug: 'seconde' } });
+    expect(sw.statusCode).toBe(200);
+    const me2 = (await app.inject({ method: 'GET', url: '/me', headers: { authorization: `Bearer ${sw.json().token}` } })).json();
+    expect(me2.brand.slug).toBe('seconde');
+    expect((await app.inject({ method: 'GET', url: '/me', headers: { authorization: `Bearer ${tok}` } })).statusCode).toBe(401);
+  });
+});

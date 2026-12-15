@@ -31,7 +31,15 @@ Copie à sens unique BC → Formule, rejouable autant de fois que nécessaire ju
 
 Toutes les règles lisibles sont dans `src/migration/bc/rules.ts`. Le reste est dans `clean.ts` (fonctions pures, testées).
 
-## Lancer une reprise
+## Lancer une reprise depuis l'écran (le plus simple)
+
+Paramètres > **Reprise BC**. L'onglet n'apparaît que si deux variables sont posées sur l'app Scalingo :
+- `BC_MIRROR_URL` : l'adresse de la base du miroir BC Explorer (`SCALINGO_POSTGRESQL_URL` de l'app BC Explorer ; un compte en lecture seule est préférable, la lecture se fait de toute façon en transaction `READ ONLY`) ;
+- `REPRISE_ADMINS` : les e-mails autorisés, séparés par des virgules. Les données BC sont celles de LSDS : aucune autre marque ne voit cet onglet.
+
+Bouton « Lancer un essai à blanc », puis, si tous les contrôles sont justes, case de confirmation et « Charger pour de vrai ». La reprise va dans la marque « LSDS (reprise BC) », créée au premier passage et rattachée à celui qui la lance (sélecteur de marque du menu). Rapport à l'écran, anomalies en Excel. Une reprise à la fois ; l'état vit en mémoire du serveur (`src/routes/reprise.ts`).
+
+## Lancer une reprise en ligne de commande
 
 ```bash
 # Essai à blanc : rien n'est gardé, rapport + Excel des anomalies

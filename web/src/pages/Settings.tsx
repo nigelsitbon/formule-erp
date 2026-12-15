@@ -7,6 +7,7 @@ import { roleLabel } from './Home';
 import { ImportWizard } from './ImportWizard';
 import { BrandRules } from './BrandRules';
 import { FreeGoodsRules } from './FreeGoodsRules';
+import { RepriseBc } from './RepriseBc';
 
 const ROLES = ['direction', 'commercial', 'adv', 'compta', 'marketing', 'supply', 'appro', 'stock', 'ecommerce', 'reglementaire'];
 const DOMAIN: Record<string, string> = {
@@ -23,6 +24,7 @@ export function Settings({ me, tab, onChanged }: { me: Me; tab?: string; onChang
     ...(me.permissions.sales !== 'none' ? [{ id: 'gratuites', label: 'Gratuités' }] : []),
     { id: 'membres', label: 'Membres' },
     { id: 'droits', label: 'Droits par rôle' },
+    ...(me.repriseBc ? [{ id: 'reprise-bc', label: 'Reprise BC' }] : []),
   ];
   const current = tabs.some((t) => t.id === tab) ? tab! : tabs[0]!.id;
   return (
@@ -34,6 +36,7 @@ export function Settings({ me, tab, onChanged }: { me: Me; tab?: string; onChang
       {current === 'gratuites' && <FreeGoodsRules canEdit={me.permissions.sale_prices === 'edit'} />}
       {current === 'membres' && <Members me={me} canEdit={canEdit} />}
       {current === 'droits' && <Matrix canEdit={canEdit} onChanged={onChanged} />}
+      {current === 'reprise-bc' && <RepriseBc onChanged={onChanged} />}
     </div>
   );
 }

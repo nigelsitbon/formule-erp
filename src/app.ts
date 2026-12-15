@@ -21,6 +21,7 @@ import { registerBoms } from './routes/boms.js';
 import { KINDS, loadSettings, nextCode, saveSettings } from './brand-settings.js';
 import { registerSales } from './routes/sales.js';
 import { registerFreeGoods } from './routes/free-goods.js';
+import { registerReprise, repriseAvailable } from './routes/reprise.js';
 
 const ROLES = [
   'direction', 'commercial', 'adv', 'compta', 'marketing',
@@ -239,8 +240,31 @@ export function buildApp(opts: AppOptions) {
     withContext(ctx(req), async (db) => {
       const brand = (await db.query('SELECT id, name, slug, currency FROM brands WHERE id = $1', [req.user.brandId])).rows[0];
       const user = (await db.query('SELECT id, email, name FROM users WHERE id = $1', [req.user.userId])).rows[0];
-      return { brand, user, roles: req.access!.roles, permissions: req.access!.permissions, menus: menusFor(req.access!.permissions) };
+      // Les marques dont l'utilisateur est membre, pour le sélecteur du menu
+      const brands = (await db.query(`SELECT b.slug, b.name FROM memberships m JOIN brands b ON b.id = m.brand_id
+                                       WHERE m.user_id = app_user() ORDER BY b.name`)).rows;
+      return { brand, brands, user, repriseBc: repriseAvailable(user.email), roles: req.access!.roles, permissions: req.access!.permissions, menus: menusFor(req.access!.permissions) };
     }));
+
+  // Changer de marque : la connexion en cours est fermée et une nouvelle est ouverte sur l'autre marque, si l'utilisateur en est membre.
+  app.post('/switch-brand', { preHandler: auth }, async (req, reply) => {
+    const { brandSlug } = z.object({ brandSlug: z.string() }).parse(req.body);
+    const { userId } = req.user;
+    const m = await withContext({ userId }, async (db) => (await db.query<{ brand_id: string; roles: string[] }>(
+      `SELECT m.brand_id, m.roles FROM memberships m JOIN brands b ON b.id = m.brand_id WHERE m.user_id = $1 AND b.slug = $2`,
+      [userId, brandSlug])).rows[0]);
+    if (!m) return reply.code(403).send({ error: 'Aucun accès à cette marque' });
+    await withContext(ctx(req), async (db) => {
+      await db.query('UPDATE auth_sessions SET revoked_at = now() WHERE id = $1 AND user_id = app_user()', [req.user.sid]);
+    });
+    const sid = await withContext({ userId, brandId: m.brand_id }, async (db) => {
+      await logAuthEvent(db, 'login', req, userId, null);
+      return createSession(db, userId, m.brand_id, req);
+    });
+    const token = app.jwt.sign({ userId, brandId: m.brand_id, roles: m.roles, sid });
+    setSessionCookie(reply, token, secure);
+    return { token };
+  });
 
   // ---------------------------------------------------------------- Produits
   const productSchema = z.object({
@@ -350,6 +374,7 @@ export function buildApp(opts: AppOptions) {
   registerSales(app, { auth, ctx, need });
   registerBoms(app, { auth, ctx, need });
   registerFreeGoods(app, { auth, ctx, need });
+  registerReprise(app, { auth, ctx, need });
 
   // Écrans : le build Vite (web/dist) est servi par la même application, donc même domaine et pas de CORS.
   // La navigation passe par l'ancre (#/catalogue), le serveur n'a que index.html et les fichiers du build à servir.
