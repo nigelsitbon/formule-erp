@@ -60,7 +60,7 @@ describe('catalogue et coût de revient', () => {
     // 0,149 + 0,045 + 0,12 × 1,10 + 1,50 de façon = 1,826
     expect(Number(p.boms[0].unit_cost)).toBeCloseTo(1.826, 4);
     expect(p.boms[0].subcontractor).toBe('PCA');
-    expect(p.boms[0].missing_prices).toBe('0');
+    expect(p.boms[0].missing_prices).toBe(0);
     const france = p.prices.find((x: { channel: string }) => x.channel === 'FRANCE');
     expect(france.ratio).toBeCloseTo(13 / 1.826, 2);
   });

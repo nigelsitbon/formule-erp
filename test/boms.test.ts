@@ -77,7 +77,8 @@ describe('nomenclature manuelle', () => {
       lines: [{ componentSku: 'POT50', qty: 1 }, { componentSku: 'VRAC-CR', qty: 0.05, scrapPct: 4 }] });
     const list = await ok('GET', '/boms');
     expect(list).toHaveLength(1);
-    expect(list[0]).toMatchObject({ sku: 'CREME50', subcontractor: 'FAC', line_count: 2, unit_cost: '1.5440' });
+    // liste chiffrée pour la série par défaut de la marque (5 000) : le pot passe au palier à 0,36
+    expect(list[0]).toMatchObject({ sku: 'CREME50', subcontractor: 'FAC', line_count: 2, unit_cost: 1.484 });
     const one = await ok('GET', `/boms/${b.id}`);
     expect(one.lines.map((l: { sku: string }) => l.sku)).toEqual(['POT50', 'VRAC-CR']);
     const sheet = await ok('GET', '/products/POT50');
@@ -90,5 +91,51 @@ describe('nomenclature manuelle', () => {
     expect(s.unit_cost).toBeUndefined();
     expect((await call('POST', '/boms/preview', draft(1000), commercial)).statusCode).toBe(403);
     expect((await call('GET', '/boms', undefined, commercial)).statusCode).toBe(403);
+  });
+
+  it('donne un code automatique par type, réglable par la marque', async () => {
+    expect((await ok('GET', '/products/next-code?kind=finished')).sku).toBe('PF-00001');
+    const a = await ok('POST', '/products', { name: 'Gommage 200 ml', kind: 'finished' });
+    expect(a).toMatchObject({ sku: 'PF-00001', unit: 'u' });
+    const mp = await ok('POST', '/products', { name: 'Beurre de karité', kind: 'raw_material' });
+    expect(mp).toMatchObject({ sku: 'MP-00001', unit: 'kg' });
+    await ok('PUT', '/settings/brand', { codification: { separator: '', rules: { finished: { prefix: 'LSF', digits: 4 } } } });
+    expect((await ok('POST', '/products', { name: 'Huile 50 ml', kind: 'finished' })).sku).toBe('LSF0001');
+    expect((await call('PUT', '/settings/brand', { costing: { reference: 'cheapest' } }, stock)).statusCode).toBe(403);
+    expect((await ok('GET', '/settings/brand', undefined, stock)).costing).toBeUndefined();
+  });
+
+  it('cherche par code, mot de la désignation et type', async () => {
+    const r = await ok('GET', '/products/search?q=pot');
+    expect(r[0].sku).toBe('POT50');
+    expect((await ok('GET', '/products/search?q=creme 50')).map((x: { sku: string }) => x.sku)).toEqual(['CREME50']);
+    expect((await ok('GET', '/products/search?q=&kinds=raw_material')).map((x: { sku: string }) => x.sku)).toEqual(['MP-00001']);
+  });
+
+  it('coffret : additionne le coût de revient des produits finis qu’il contient et refuse les boucles', async () => {
+    await ok('POST', '/products', { sku: 'COFFRET1', name: 'Coffret découverte', kind: 'kit' });
+    await ok('POST', '/products', { sku: 'ETUI-CF', name: 'Étui coffret', kind: 'packaging' });
+    await ok('POST', '/products/ETUI-CF/suppliers', { vendorCode: 'VERRE', unitPrice: 1.2 });
+    // 2 crèmes (1,484 chacune à 2 × 5 000) + 1 étui + 0,30 de mise en coffret
+    const p = await ok('POST', '/boms/preview', { productSku: 'COFFRET1', processingCost: 0.3, batchQty: 5000,
+      lines: [{ componentSku: 'CREME50', qty: 2 }, { componentSku: 'ETUI-CF', qty: 1 }] });
+    expect(p.lines[0]).toMatchObject({ sku: 'CREME50', source: 'bom', vendor: 'FAC', unit_price: 1.484 });
+    expect(p.unit_cost).toBeCloseTo(2 * 1.484 + 1.2 + 0.3, 4);
+    await ok('POST', '/boms', { productSku: 'COFFRET1', processingCost: 0.3,
+      lines: [{ componentSku: 'CREME50', qty: 2 }, { componentSku: 'ETUI-CF', qty: 1 }] });
+    const loop = await call('POST', '/boms', { productSku: 'CREME50', subcontractorCode: 'FAC', lines: [{ componentSku: 'COFFRET1', qty: 1 }] });
+    expect(loop.statusCode).toBe(400);
+    expect(loop.json().error).toContain('COFFRET1');
+    expect((await ok('POST', '/boms/preview', { productSku: 'CREME50', lines: [{ componentSku: 'COFFRET1', qty: 1 }] })).cycle).toBe('COFFRET1');
+    const sheet = await ok('GET', '/products/COFFRET1');
+    expect(sheet.ref_cost).toBeCloseTo(4.468, 4);
+  });
+
+  it('propose un prix par canal selon le coefficient et l’arrondi de la marque', async () => {
+    await ok('PUT', '/channel-prices', { channelCode: 'FRANCE', productSku: 'COFFRET1', unitPrice: 15 });
+    await ok('PUT', '/settings/brand', { pricing: { channels: { FRANCE: { method: 'coef', coef: 3.5, rounding: 'end90' } } } });
+    const sheet = await ok('GET', '/products/COFFRET1');
+    // 4,468 × 3,5 = 15,638 → 15,90
+    expect(sheet.prices.find((x: { channel: string }) => x.channel === 'FRANCE').suggested).toBe(15.9);
   });
 });

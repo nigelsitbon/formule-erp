@@ -2,15 +2,16 @@ import React from 'react';
 import { Alert, Badge, Button, DataList, EmptyState, PageHeader, Table, Tabs } from '../design-system/Formule.jsx';
 import { api, euro, qty } from '../api';
 import { go, type Me } from '../App';
-import { KIND } from './Catalogue';
+import { kindLabel, kindTone } from '../kinds';
 
-interface Line { sku: string; name: string; qty: string; unit: string | null; unitPrice?: string | null }
+interface Line { sku: string; name: string; kind?: string; qty: string; unit: string | null; unitPrice?: string | number | null }
 interface Bom { id: string; version: number; name: string | null; subcontractor: string | null; processing_cost?: string; components_cost?: string; unit_cost?: string; missing_prices?: number; lines: Line[] }
 interface Sheet {
   product: { sku: string; name: string; kind: string; ean: string | null; range_name: string | null; volume: string | null; volume_unit: string | null; lot_tracked: boolean };
   suppliers?: { vendor: string; vendor_name: string; vendor_ref: string | null; unit_price: string; moq: string | null; packaging: string | null; is_default: boolean }[];
   boms?: Bom[];
-  prices?: { channel: string; unit_price: string; valid_from: string; ratio?: number | null }[];
+  prices?: { channel: string; unit_price: string; valid_from: string; ratio?: number | null; suggested?: number | null }[];
+  ref_cost?: number | null;
   stock?: { location: string; lot: string | null; qty: string }[];
 }
 
@@ -39,7 +40,7 @@ export function ProductSheet({ sku }: { sku: string; me: Me }) {
   return (
     <div className="app-page">
       {back}
-      <PageHeader title={p.name} description={<span className="app-row"><span className="app-mono">{p.sku}</span><Badge tone={p.kind === 'finished' ? 'accent' : 'neutral'}>{KIND[p.kind] ?? p.kind}</Badge></span>} />
+      <PageHeader title={p.name} description={<span className="app-row"><span className="app-mono">{p.sku}</span><Badge tone={kindTone(p.kind)}>{kindLabel(p.kind)}</Badge></span>} />
       <Tabs label="Sections de la fiche" items={tabs} value={current} onChange={setTab} />
 
       {current === 'general' && <DataList items={[
@@ -62,8 +63,8 @@ export function ProductSheet({ sku }: { sku: string; me: Me }) {
               </div>}
             </div>
             <Table density="compact" rowKey="sku" rows={b.lines} columns={[
-              { key: 'sku', label: 'Composant', mono: true },
-              { key: 'name', label: 'Désignation', primary: true },
+              { key: 'sku', label: 'Composant', mono: true, render: (l: Line) => <a className="app-rowlink" href={`#/catalogue/${encodeURIComponent(l.sku)}`}>{l.sku}</a> },
+              { key: 'name', label: 'Désignation', primary: true, render: (l: Line) => <span className="app-row">{l.name}{l.kind && ['finished', 'kit', 'bulk'].includes(l.kind) && <Badge tone={kindTone(l.kind)}>{kindLabel(l.kind)}</Badge>}</span> },
               { key: 'qty', label: 'Quantité', align: 'right' as const, mono: true, render: (l: Line) => `${qty(l.qty)} ${l.unit ?? ''}` },
               ...(b.lines.some((l) => 'unitPrice' in l) ? [{ key: 'unitPrice', label: 'Prix unitaire', align: 'right' as const, mono: true, render: (l: Line) => euro(l.unitPrice, 3) }] : []),
             ]} />
@@ -76,6 +77,9 @@ export function ProductSheet({ sku }: { sku: string; me: Me }) {
           { key: 'channel', label: 'Canal', primary: true },
           { key: 'unit_price', label: 'Prix HT', align: 'right' as const, mono: true, render: (r: { unit_price: string }) => euro(r.unit_price) },
           ...(seeCosts ? [{ key: 'ratio', label: 'Coefficient', align: 'right' as const, mono: true, render: (r: { ratio?: number | null }) => (r.ratio ? `× ${r.ratio.toLocaleString('fr-FR')}` : '—') }] : []),
+          ...(sheet.prices!.some((x) => x.suggested != null) ? [{ key: 'suggested', label: 'Prix conseillé', align: 'right' as const, mono: true,
+            render: (r: { suggested?: number | null; unit_price: string }) => (r.suggested == null ? '—'
+              : <span className={Math.abs(r.suggested - Number(r.unit_price)) > 0.005 ? 'app-warn' : undefined}>{euro(r.suggested)}</span>) }] : []),
           { key: 'valid_from', label: 'Depuis le', align: 'right' as const, mono: true, render: (r: { valid_from: string }) => new Date(r.valid_from).toLocaleDateString('fr-FR') },
         ]} />}
 

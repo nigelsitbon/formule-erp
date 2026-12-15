@@ -4,12 +4,15 @@ import type { Guards } from '../app.js';
 import { HttpError } from '../errors.js';
 import { allows } from '../permissions.js';
 import { withContext } from '../db/pool.js';
+import { loadSettings } from '../brand-settings.js';
+import { CostEngine } from '../costing.js';
 
 const num = z.coerce.number();
 
 // Chiffrage d'une nomenclature en cours de saisie : rien n'est enregistré.
 // Le prix d'un composant dépend de la quantité achetée pour la série (paliers du devis fournisseur).
 const previewSchema = z.object({
+  productSku: z.string().optional(),
   processingCost: num.nonnegative().default(0),
   outputQty: num.positive().default(1),
   batchQty: num.positive().default(1000),
@@ -19,15 +22,20 @@ const previewSchema = z.object({
 export function registerBoms(app: FastifyInstance, { ctx, need }: Guards) {
   app.get('/boms', { preHandler: need('view', 'production', 'costs') }, async (req) => {
     const seeCosts = allows(req.access!.permissions, 'costs', 'view');
-    return withContext(ctx(req), async (db) =>
-      (await db.query(
-        `SELECT b.id, p.sku, p.name AS product_name, b.name, b.version, s.code AS subcontractor, s.name AS subcontractor_name,
-                (SELECT COUNT(*) FROM bom_lines l WHERE l.bom_id = b.id)::int AS line_count,
-                ROUND(c.unit_cost, 4) AS unit_cost, c.missing_prices
-         FROM boms b JOIN products p ON p.id = b.product_id JOIN bom_costs c ON c.bom_id = b.id
-         LEFT JOIN parties s ON s.id = b.subcontractor_id
-         WHERE b.active ORDER BY p.sku, s.code`)).rows
-        .map(({ unit_cost, missing_prices, ...r }) => (seeCosts ? { ...r, unit_cost, missing_prices } : r)));
+    return withContext(ctx(req), async (db) => {
+      const engine = seeCosts ? await CostEngine.load(db, await loadSettings(db)) : null;
+      const rows = (await db.query(
+        `SELECT b.id, p.id AS product_id, p.sku, p.name AS product_name, p.kind::text AS kind, b.name, b.version, s.code AS subcontractor, s.name AS subcontractor_name,
+                b.processing_cost, b.output_qty, (SELECT COUNT(*) FROM bom_lines l WHERE l.bom_id = b.id)::int AS line_count
+         FROM boms b JOIN products p ON p.id = b.product_id LEFT JOIN parties s ON s.id = b.subcontractor_id
+         WHERE b.active ORDER BY p.sku, s.code`)).rows;
+      return rows.map(({ product_id, processing_cost, output_qty, ...r }) => {
+        if (!engine) return r;
+        const bom = engine.boms.get(product_id)!.find((x) => x.id === r.id)!;
+        const c = engine.bomCost(bom, engine.settings.costing.defaultBatch);
+        return { ...r, unit_cost: c.unit === null ? null : Math.round(c.unit * 10000) / 10000, missing_prices: c.missing, expired_prices: c.expired };
+      });
+    });
   });
 
   // Une nomenclature existante, pour en repartir (nouvelle version ou autre façonnier).
@@ -52,44 +60,46 @@ export function registerBoms(app: FastifyInstance, { ctx, need }: Guards) {
     const seePrices = allows(p, 'costs', 'view') || allows(p, 'purchasing', 'view');
     const seeCosts = allows(p, 'costs', 'view');
     return withContext(ctx(req), async (db) => {
-      const lines = [];
-      let components = 0;
-      let missing = 0;
-      let expired = 0;
-      for (const l of b.lines) {
-        const perUnit = (l.qty * (1 + l.scrapPct / 100)) / b.outputQty;
-        const buyQty = perUnit * b.batchQty;
-        const r = (await db.query(
-          `SELECT c.sku, c.name, c.kind, ps.id AS ps_id, v.code AS vendor, v.name AS vendor_name, ps.source, ps.source_ref,
-                  ps.quoted_on, ps.valid_until, ps.moq, ps.valid_until < CURRENT_DATE AS expired,
-                  CASE WHEN ps.id IS NULL THEN NULL ELSE supplier_price(ps.id, $2) END AS unit_price,
-                  EXISTS (SELECT 1 FROM supplier_price_breaks pb WHERE pb.product_supplier_id = ps.id) AS has_breaks
-           FROM products c
-           LEFT JOIN product_suppliers ps ON ps.product_id = c.id AND ps.is_default
-           LEFT JOIN parties v ON v.id = ps.vendor_id
-           WHERE c.sku = $1`, [l.componentSku, buyQty])).rows[0];
-        if (!r) { lines.push({ sku: l.componentSku, found: false }); continue; }
-        const price = r.unit_price === null ? null : Number(r.unit_price);
-        const amount = price === null ? 0 : perUnit * price;
-        components += amount;
-        if (price === null) missing += 1;
-        if (r.expired) expired += 1;
-        const { ps_id: _ps, unit_price: _u, ...info } = r;
-        lines.push({
-          ...info, found: true, buy_qty: Math.round(buyQty * 100) / 100,
-          below_moq: r.moq !== null && buyQty < Number(r.moq),
-          ...(seePrices ? { unit_price: price, amount: Math.round(amount * 10000) / 10000 } : {}),
-        });
-      }
+      const engine = await CostEngine.load(db, await loadSettings(db));
+      const product = b.productSku ? engine.bySku.get(b.productSku) : undefined;
+      const known = b.lines.map((l) => engine.bySku.get(l.componentSku));
+      const cycle = product ? engine.findCycle(product.id, known.filter((a) => a).map((a) => a!.id)) : null;
+      if (cycle) return { cycle, lines: [], missing_prices: 0, expired_prices: 0 };
+      const bom = { output: b.outputQty, processing: b.processingCost, lines: [] as { componentId: string; qty: number; scrapPct: number }[] };
+      const lines = b.lines.map((l, i) => {
+        const a = known[i];
+        if (!a) return { sku: l.componentSku, found: false };
+        const line = { componentId: a.id, qty: l.qty, scrapPct: l.scrapPct };
+        bom.lines.push(line);
+        const per = engine.perUnit(bom, line);
+        const buyQty = per * b.batchQty;
+        const c = engine.productCost(a.id, buyQty);
+        const base = { sku: a.sku, name: a.name, kind: a.kind, unit: a.unit, found: true, buy_qty: Math.round(buyQty * 100) / 100 };
+        let origin: Record<string, unknown>;
+        if (c.via === 'bom') {
+          const sub = engine.boms.get(a.id)!.find((x) => x.id === c.bomId)!;
+          origin = { source: 'bom', vendor: sub.subcontractor, vendor_name: sub.subcontractorName ?? 'Fabriqué', expired: c.expired > 0, below_moq: false,
+            missing_inside: c.missing };
+        } else {
+          const s = engine.suppliers.get(a.id);
+          origin = s ? { source: s.source, vendor: s.vendor, vendor_name: s.vendorName, source_ref: s.sourceRef, quoted_on: s.quotedOn, valid_until: s.validUntil,
+            expired: s.expired, expiring_soon: s.expiringSoon, moq: s.moq, below_moq: s.moq !== null && buyQty < s.moq, has_breaks: s.breaks.length > 0 }
+            : { source: null, vendor: null, expired: false, below_moq: false };
+        }
+        return { ...base, ...origin,
+          ...(seePrices ? { unit_price: c.unit === null ? null : Math.round(c.unit * 10000) / 10000,
+            amount: c.unit === null ? 0 : Math.round(per * c.unit * 10000) / 10000 } : {}) };
+      });
+      const total = engine.bomCost(bom, b.batchQty);
       return {
         lines,
-        missing_prices: missing,
-        expired_prices: expired,
+        missing_prices: total.missing,
+        expired_prices: total.expired,
         ...(seeCosts ? {
-          components_cost: Math.round(components * 10000) / 10000,
+          components_cost: Math.round(((total.unit ?? 0) - b.processingCost) * 10000) / 10000,
           processing_cost: b.processingCost,
-          unit_cost: Math.round((components + b.processingCost) * 10000) / 10000,
-          batch_cost: Math.round((components + b.processingCost) * b.batchQty * 100) / 100,
+          unit_cost: Math.round((total.unit ?? 0) * 10000) / 10000,
+          batch_cost: Math.round((total.unit ?? 0) * b.batchQty * 100) / 100,
         } : {}),
       };
     });

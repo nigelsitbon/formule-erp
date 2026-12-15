@@ -25,8 +25,9 @@ const ROLE_WORDS: Record<string, string> = {
   client: 'customer', distributeur: 'distributor', logisticien: 'logistician',
 };
 const KIND_WORDS: Record<string, string> = {
-  'produit fini': 'finished', pf: 'finished', fini: 'finished', composant: 'component', mp: 'component',
-  'matiere premiere': 'component', emballage: 'component', 'article de conditionnement': 'component', ac: 'component',
+  'produit fini': 'finished', pf: 'finished', fini: 'finished', composant: 'packaging', mp: 'raw_material',
+  'matiere premiere': 'raw_material', emballage: 'packaging', 'article de conditionnement': 'packaging', ac: 'packaging',
+  packaging: 'packaging', conditionnement: 'packaging', coffret: 'kit', kit: 'kit', cf: 'kit', 'lot cadeau': 'kit',
   vrac: 'bulk', 'semi fini': 'bulk', service: 'service',
 };
 
@@ -228,9 +229,9 @@ export async function importCatalogue(db: pg.PoolClient, sheets: Sheets, mapping
   });
 
   await each('produits', rowsOf(sheets, mapping, 'produits'), (r) => r.get('sku'), async (r) => {
-    const kind = KIND_WORDS[norm(r.get('kind'))] ?? (['finished', 'component', 'bulk', 'service'].includes(r.get('kind')) ? r.get('kind') : '');
+    const kind = KIND_WORDS[norm(r.get('kind'))] ?? (['finished', 'kit', 'raw_material', 'packaging', 'bulk', 'service'].includes(r.get('kind')) ? r.get('kind') : r.get('kind') === 'component' ? 'packaging' : '');
     if (!r.get('sku') || !r.get('name')) throw new Error('référence et nom obligatoires');
-    if (!kind) throw new Error(`type inconnu : « ${r.get('kind')} » (produit fini, composant, vrac ou service)`);
+    if (!kind) throw new Error(`type inconnu : « ${r.get('kind')} » (produit fini, coffret, vrac, matière première, conditionnement ou service)`);
     const unit = norm(r.get('volumeUnit'));
     const before = (await db.query('SELECT name, kind::text AS kind, range_name, volume, volume_unit, ean, lot_tracked FROM products WHERE sku = $1', [r.get('sku')])).rows[0];
     // Une colonne absente du fichier ne vide pas l'information déjà connue : on garde l'existant.

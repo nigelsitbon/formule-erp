@@ -14,6 +14,7 @@ import { registerProduction } from './routes/production.js';
 import { registerImports } from './routes/imports.js';
 import { registerSettings } from './routes/settings.js';
 import { registerBoms } from './routes/boms.js';
+import { KINDS, loadSettings, nextCode, saveSettings } from './brand-settings.js';
 import { registerSales } from './routes/sales.js';
 
 const ROLES = [
@@ -132,15 +133,16 @@ export function buildApp(opts: { jwtSecret: string; logger?: boolean }) {
 
   // ---------------------------------------------------------------- Produits
   const productSchema = z.object({
-    sku: z.string().min(1),
-    name: z.string().min(1),
-    kind: z.enum(['finished', 'component', 'bulk', 'service']),
+    sku: z.string().trim().toUpperCase().regex(/^[A-Z0-9][A-Z0-9._-]{0,39}$/, 'Code : lettres, chiffres, tiret, point (40 caractères au plus)').optional(),
+    name: z.string().trim().min(1),
+    kind: z.enum(KINDS).or(z.literal('component').transform(() => 'packaging' as const)),
+    unit: z.enum(['u', 'g', 'kg', 'ml', 'l']).optional(),
     ean: z.string().optional(),
     rangeName: z.string().optional(),
     volume: z.number().positive().optional(),
     volumeUnit: z.enum(['ml', 'g']).optional(),
     listPrice: z.number().nonnegative().optional(),
-    lotTracked: z.boolean().default(true),
+    lotTracked: z.boolean().optional(),
   });
 
   app.get('/products', { preHandler: auth }, async (req) => {
@@ -151,19 +153,54 @@ export function buildApp(opts: { jwtSecret: string; logger?: boolean }) {
     return allows(req.access!.permissions, 'sale_prices', 'view') ? rows : rows.map(({ list_price, ...r }) => r);
   });
 
-  app.post('/products', { preHandler: need('edit', 'production') }, async (req, reply) => {
+  // Recherche pour l'autocomplétion : quelques résultats, le code exact puis les débuts de code, puis la désignation.
+  app.get('/products/search', { preHandler: auth }, async (req) => {
+    const q = z.object({ q: z.string().default(''), kinds: z.string().optional(), limit: z.coerce.number().int().min(1).max(50).default(12) }).parse(req.query);
+    const kinds = q.kinds ? q.kinds.split(',').filter((k) => (KINDS as readonly string[]).includes(k)) : null;
+    // Sans accents des deux côtés : « creme » trouve « Crème ».
+    const words = q.q.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase().split(/\s+/).filter(Boolean).slice(0, 5);
+    return withContext(ctx(req), async (db) =>
+      (await db.query(
+        `SELECT sku, name, kind::text AS kind, unit, range_name,
+                EXISTS (SELECT 1 FROM boms b WHERE b.product_id = p.id AND b.active) AS has_bom
+         FROM products p
+         WHERE p.active AND ($1::text[] IS NULL OR p.kind::text = ANY($1))
+           AND (SELECT bool_and(lower(p.sku) LIKE '%' || w || '%' OR translate(lower(p.name), 'àâäéèêëîïôöùûüç', 'aaaeeeeiioouuuc') LIKE '%' || w || '%' OR COALESCE(p.ean = w, false)) FROM unnest($2::text[]) w) IS NOT FALSE
+         ORDER BY (lower(p.sku) = $3) DESC, (lower(p.sku) LIKE $3 || '%') DESC, (lower(p.name) LIKE $3 || '%') DESC, p.sku
+         LIMIT $4`, [kinds, words, q.q.trim().toLowerCase(), q.limit])).rows);
+  });
+
+  app.get('/products/next-code', { preHandler: auth }, async (req) => {
+    const { kind } = z.object({ kind: z.enum(KINDS) }).parse(req.query);
+    return withContext(ctx(req), async (db) => ({ sku: await nextCode(db, await loadSettings(db), kind) }));
+  });
+
+  app.post('/products', { preHandler: need('edit', 'production', 'purchasing') }, async (req, reply) => {
     const p = productSchema.parse(req.body);
     const row = await withContext(ctx(req), async (db) => {
+      const sku = p.sku ?? await nextCode(db, await loadSettings(db), p.kind);   // code automatique si laissé vide
+      const unit = p.unit ?? (['raw_material', 'bulk'].includes(p.kind) ? 'kg' : 'u');
       const r = (await db.query(
-        `INSERT INTO products (brand_id, sku, name, kind, ean, range_name, volume, volume_unit, list_price, lot_tracked)
-         VALUES (app_brand(), $1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id, sku, name, kind`,
-        [p.sku, p.name, p.kind, p.ean ?? null, p.rangeName ?? null, p.volume ?? null, p.volumeUnit ?? null,
-          p.listPrice ?? null, p.lotTracked])).rows[0];
+        `INSERT INTO products (brand_id, sku, name, kind, unit, ean, range_name, volume, volume_unit, list_price, lot_tracked)
+         VALUES (app_brand(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id, sku, name, kind, unit`,
+        [sku, p.name, p.kind, unit, p.ean ?? null, p.rangeName ?? null, p.volume ?? null, p.volumeUnit ?? null,
+          p.listPrice ?? null, p.lotTracked ?? p.kind !== 'packaging'])).rows[0];
       await db.query(`INSERT INTO audit_log (brand_id, actor_id, entity, entity_id, action) VALUES (app_brand(), app_user(), 'product', $1, 'create')`, [r.id]);
       return r;
     });
     return reply.code(201).send(row);
   });
+
+  // Réglages de la marque : la codification est lisible par tous (elle sert à créer un article),
+  // les règles de coût et de prix seulement par ceux qui voient les coûts.
+  app.get('/settings/brand', { preHandler: auth }, async (req) =>
+    withContext(ctx(req), async (db) => {
+      const s = await loadSettings(db);
+      return allows(req.access!.permissions, 'costs', 'view') ? s : { codification: s.codification };
+    }));
+
+  app.put('/settings/brand', { preHandler: need('edit', 'settings') }, async (req) =>
+    withContext(ctx(req), (db) => saveSettings(db, req.body)));
 
   // ---------------------------------------------------------------- Tiers
   const partySchema = z.object({

@@ -194,11 +194,11 @@ export function registerSales(app: FastifyInstance, { ctx, need }: Guards) {
       const ch = await channelFor(db, q.channel, null);
       const loc = await warehouse(db, q.location).catch(() => null);
       return (await db.query(
-        `SELECT p.sku, p.name, p.range_name,
+        `SELECT p.sku, p.name, p.kind::text AS kind, p.range_name,
                 (SELECT unit_price FROM channel_prices cp WHERE cp.product_id = p.id AND cp.channel_id = $1 AND cp.valid_from <= CURRENT_DATE
                   ORDER BY valid_from DESC LIMIT 1) AS unit_price,
                 COALESCE((SELECT SUM(available) FROM stock_available a WHERE a.product_id = p.id AND a.location_id = $2), 0) AS available
-         FROM products p WHERE p.active AND p.kind IN ('finished', 'bulk') ORDER BY p.sku`, [ch, loc])).rows;
+         FROM products p WHERE p.active AND p.kind IN ('finished', 'kit', 'bulk') ORDER BY p.sku`, [ch, loc])).rows;
     });
   });
 

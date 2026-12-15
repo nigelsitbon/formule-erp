@@ -5,6 +5,8 @@ import type { Guards } from '../app.js';
 import { HttpError } from '../errors.js';
 import { allows } from '../permissions.js';
 import { withContext } from '../db/pool.js';
+import { loadSettings, suggestedPrice } from '../brand-settings.js';
+import { CostEngine } from '../costing.js';
 
 // Résolutions par code métier : l'utilisateur parle en SKU et en codes, jamais en identifiants.
 export async function productId(db: pg.PoolClient, sku: string): Promise<string> {
@@ -160,7 +162,15 @@ export function registerCatalogue(app: FastifyInstance, { auth, ctx, need }: Gua
 
   app.post('/boms', { preHandler: need('edit', 'production') }, async (req, reply) => {
     const b = bomSchema.parse(req.body);
-    return reply.code(201).send(await withContext(ctx(req), (db) => upsertBom(db, b)));
+    return reply.code(201).send(await withContext(ctx(req), async (db) => {
+      // Un coffret peut contenir des produits finis, mais jamais lui-même, même par un détour.
+      const engine = await CostEngine.load(db, await loadSettings(db));
+      const product = engine.bySku.get(b.productSku);
+      const ids = b.lines.map((l) => engine.bySku.get(l.componentSku)?.id).filter((x): x is string => !!x);
+      const loop = product && engine.findCycle(product.id, ids);
+      if (loop) throw new HttpError(400, `${b.productSku} ne peut pas contenir ${loop} : ${loop} contient déjà ${b.productSku}.`);
+      return upsertBom(db, b);
+    }));
   });
 
   app.put('/channel-prices', { preHandler: need('edit', 'sale_prices') }, async (req, reply) => {
@@ -189,32 +199,43 @@ export function registerCatalogue(app: FastifyInstance, { auth, ctx, need }: Gua
                 (SELECT json_agg(json_build_object('minQty', b.min_qty, 'unitPrice', b.unit_price) ORDER BY b.min_qty)
                    FROM supplier_price_breaks b WHERE b.product_supplier_id = ps.id) AS breaks
          FROM product_suppliers ps JOIN parties v ON v.id = ps.vendor_id WHERE ps.product_id = $1 ORDER BY ps.is_default DESC`, [product.id])).rows;
+      const settings = await loadSettings(db);
+      const engine = seeComposition ? await CostEngine.load(db, settings) : null;
+      const batch = settings.costing.defaultBatch;
       const boms = !seeComposition ? undefined : (await db.query(
         `SELECT b.id, b.version, b.name, s.code AS subcontractor, b.processing_cost,
-                ROUND(c.components_cost, 4) AS components_cost, ROUND(c.unit_cost, 4) AS unit_cost, c.missing_prices,
-                (SELECT json_agg(json_build_object('sku', p.sku, 'name', p.name, 'qty', l.qty, 'unit', l.unit,
+                (SELECT json_agg(json_build_object('sku', p.sku, 'name', p.name, 'kind', p.kind, 'qty', l.qty, 'unit', l.unit,
                          'unitPrice', ps.unit_price) ORDER BY p.sku)
                    FROM bom_lines l JOIN products p ON p.id = l.component_id
                    LEFT JOIN product_suppliers ps ON ps.product_id = p.id AND ps.is_default
                   WHERE l.bom_id = b.id) AS lines
-         FROM boms b JOIN bom_costs c ON c.bom_id = b.id LEFT JOIN parties s ON s.id = b.subcontractor_id
+         FROM boms b LEFT JOIN parties s ON s.id = b.subcontractor_id
          WHERE b.product_id = $1 AND b.active ORDER BY s.code`, [product.id])).rows
-        .map(({ processing_cost, components_cost, unit_cost, missing_prices, lines, ...b }) => seeCosts
-          ? { ...b, processing_cost, components_cost, unit_cost, missing_prices, lines }
-          : { ...b, lines: (lines ?? []).map(({ unitPrice, ...l }: { unitPrice: unknown }) => (seeBuying ? { ...l, unitPrice } : l)) });
-      const refCost = seeCosts && boms?.length ? Math.min(...boms.map((b) => Number((b as { unit_cost: string }).unit_cost))) : null;
+        .map(({ processing_cost, lines, ...b }) => {
+          if (!seeCosts) return { ...b, lines: (lines ?? []).map(({ unitPrice, ...l }: { unitPrice: unknown }) => (seeBuying ? { ...l, unitPrice } : l)) };
+          const bom = engine!.boms.get(product.id)!.find((x) => x.id === b.id)!;
+          const c = engine!.bomCost(bom, batch);
+          // Prix de chaque composant au coût cumulé (un produit fini dans un coffret vaut son propre coût de revient)
+          const priced = (lines ?? []).map((l: { sku: string; qty: number }) => {
+            const a = engine!.bySku.get(l.sku)!;
+            return { ...l, unitPrice: engine!.productCost(a.id, engine!.perUnit(bom, { qty: Number(l.qty), scrapPct: 0 }) * batch).unit };
+          });
+          return { ...b, processing_cost, components_cost: (c.unit ?? 0) - Number(processing_cost), unit_cost: c.unit, missing_prices: c.missing, lines: priced };
+        });
+      const refCost = seeCosts && engine && boms?.length ? engine.productCost(product.id, batch).unit : null;
       const prices = !allows(p, 'sale_prices', 'view') ? undefined : (await db.query(
         `SELECT DISTINCT ON (c.code) c.code AS channel, cp.unit_price, cp.valid_from
          FROM channel_prices cp JOIN channels c ON c.id = cp.channel_id
          WHERE cp.product_id = $1 AND cp.valid_from <= CURRENT_DATE ORDER BY c.code, cp.valid_from DESC`, [product.id])).rows
-        .map((x) => (seeCosts ? { ...x, ratio: refCost ? Math.round((Number(x.unit_price) / refCost) * 100) / 100 : null } : x));
+        .map((x) => (seeCosts ? { ...x, ratio: refCost ? Math.round((Number(x.unit_price) / refCost) * 100) / 100 : null,
+          suggested: suggestedPrice(settings.pricing.channels[x.channel], refCost) } : x));
       const stock = !allows(p, 'stock', 'view') ? undefined : (await db.query(
         `SELECT l.code AS location, lo.code AS lot, s.qty FROM stock_levels s JOIN locations l ON l.id = s.location_id
          LEFT JOIN lots lo ON lo.id = s.lot_id WHERE s.product_id = $1 AND s.qty <> 0 ORDER BY l.code, lo.code`, [product.id])).rows;
       if (seeCosts) {
         await db.query(`INSERT INTO audit_log (brand_id, actor_id, entity, entity_id, action) VALUES (app_brand(), app_user(), 'product', $1, 'view_costs')`, [product.id]);
       }
-      return { product, suppliers, boms, prices, stock };
+      return { product, suppliers, boms, prices, stock, ref_cost: refCost };
     });
   });
 

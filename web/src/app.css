@@ -85,3 +85,30 @@ select.app-cell { appearance: auto; }
 @keyframes app-fade { from { opacity: 0; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .app-panel, .app-panel__scrim { animation: none; } }
 @media (max-width: 640px) { .app-panel, .app-panel--sm, .app-panel--lg { max-width: none; } }
+
+/* Autocomplétion des articles */
+.app-picker { position: fixed; z-index: 60; margin: 0; padding: var(--space-1); list-style: none; max-height: 340px; overflow-y: auto;
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-md); box-shadow: 0 12px 32px rgba(0, 0, 0, .12); }
+.app-picker__item { display: grid; grid-template-columns: 150px minmax(0, 1fr) auto auto; gap: var(--space-3); align-items: center; padding: 8px var(--space-3); border-radius: var(--radius-sm); cursor: pointer; font-size: 14px; }
+.app-picker__item.is-active { background: var(--sunken); }
+.app-picker__item.is-create { display: block; color: var(--accent); font-weight: 500; border-top: 1px solid var(--line); border-radius: 0; }
+.app-picker__code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-picker__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Choix du type d'article */
+.app-kinds { display: flex; flex-direction: column; gap: var(--space-2); }
+.app-kind { display: flex; gap: var(--space-4); align-items: flex-start; text-align: left; padding: var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-md);
+  background: var(--surface); font: inherit; color: var(--ink); cursor: pointer; transition: border-color 120ms, background 120ms; }
+.app-kind:hover, .app-kind:focus-visible { border-color: var(--ink); background: var(--sunken); outline: none; }
+.app-kind__icon { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: var(--radius-sm); background: var(--sunken); }
+.app-kind__body { display: flex; flex-direction: column; gap: 2px; }
+.app-kind__title { font-weight: 600; }
+.app-kind__what { color: var(--ink-muted); font-size: 14px; line-height: 20px; }
+.app-kind__ex { color: var(--ink-muted); font-size: 13px; font-style: italic; }
+.app-formgrid--2 { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+.app-subsection { padding-top: var(--space-4); border-top: 1px solid var(--line); }
+.app-tip { display: flex; gap: var(--space-3); }
+.app-cell--boxed { border-color: var(--line); background: var(--surface); max-width: 160px; }
+.app-rules section + section { padding-top: var(--space-6); border-top: 1px solid var(--line); }
+.app-steps { margin: var(--space-2) 0 0; padding-left: 1.2em; display: flex; flex-direction: column; gap: 4px; }
+.app-rules > section > .fm-field { max-width: 360px; }

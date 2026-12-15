@@ -2,6 +2,7 @@ import React from 'react';
 import { Alert, Badge, Button, Checkbox, DataList, EmptyState, Input, PageHeader, Select, Table, Tabs } from '../design-system/Formule.jsx';
 import { Panel } from '../components/Panel';
 import { api, euro, qty } from '../api';
+import { ArticlePicker } from '../components/ArticlePicker';
 import { go, type Me } from '../App';
 
 // Ventes : devis → commande (stock réservé) → envois → factures → avoirs et encaissements.
@@ -84,7 +85,7 @@ function SalesList({ me, tab: initial }: { me: Me; tab?: string }) {
 
 // ------------------------------------------------------------------ Saisie rapide
 interface Customer { code: string; name: string; country: string | null; channel: string | null; blocked: boolean }
-interface CatItem { sku: string; name: string; range_name: string | null; unit_price: string | null; available: string }
+interface CatItem { sku: string; name: string; kind?: string; range_name: string | null; unit_price: string | null; available: string }
 interface Draft { sku: string; qty: string; discount: string; free: boolean }
 const emptyLine = (): Draft => ({ sku: '', qty: '', discount: '', free: false });
 
@@ -122,6 +123,14 @@ function OrderForm({ me, existing }: { me: Me; existing?: OrderDetail }) {
   React.useEffect(() => { if (channel) api<CatItem[]>(`/sales/catalogue?channel=${encodeURIComponent(channel)}`).then(setCatalogue); }, [channel]);
 
   const bySku = new Map(catalogue.map((c) => [c.sku, c]));
+  // Recherche dans le tarif du canal : code ou mots de la désignation, avec le disponible et le prix en regard.
+  const searchCatalogue = async (q: string) => {
+    const fold = (t: string) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    const words = fold(q).split(/\s+/).filter(Boolean);
+    return catalogue.filter((c) => words.every((w) => fold(`${c.sku} ${c.name}`).includes(w))).slice(0, 12)
+      .map((c) => ({ sku: c.sku, name: c.name, kind: c.kind ?? 'finished',
+        extra: <span className="app-mono app-muted app-small">{qty(c.available)} dispo · {c.unit_price ? euro(c.unit_price) : 'sans prix'}</span> }));
+  };
   const vat = (() => { const c = customers.find((x) => x.code === cust); return !c?.country || c.country === 'FR' ? 20 : 0; })();
   const computed = lines.map((l) => {
     const item = bySku.get(l.sku.trim());
@@ -176,7 +185,6 @@ function OrderForm({ me, existing }: { me: Me; existing?: OrderDetail }) {
         <Input label="Référence client" value={ref} placeholder="N° de bon de commande" onChange={(e: React.ChangeEvent<HTMLInputElement>) => setRef(e.target.value)} />
       </div>
 
-      <datalist id="skus">{catalogue.map((c) => <option key={c.sku} value={c.sku}>{c.name}</option>)}</datalist>
       <div className="app-entry" role="table" aria-label="Lignes de commande">
         <div className="app-entry__head" role="row">
           <span>Référence</span><span>Désignation</span><span className="is-right">Dispo</span><span className="is-right">Quantité</span>
@@ -186,10 +194,12 @@ function OrderForm({ me, existing }: { me: Me; existing?: OrderDetail }) {
           const short = l.item && l.q > Number(l.item.available);
           return (
             <div className="app-entry__row" role="row" key={i}>
-              <input className="app-cell app-mono" list="skus" value={l.sku} aria-label={`Référence ligne ${i + 1}`} placeholder={i === computed.length - 1 ? 'Ajouter…' : ''}
-                ref={(el) => { refs.current[i * 2] = el; }}
-                onChange={(e) => update(i, { sku: e.target.value.toUpperCase() })}
-                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); refs.current[i * 2 + 1]?.focus(); } }} />
+              <ArticlePicker value={l.sku} ariaLabel={`Référence ligne ${i + 1}`} placeholder={i === computed.length - 1 ? 'Ajouter…' : ''}
+                inputRef={(el) => { refs.current[i * 2] = el; }}
+                search={searchCatalogue}
+                onChange={(v) => update(i, { sku: v.toUpperCase() })}
+                onPick={(h) => { update(i, { sku: h.sku }); setTimeout(() => refs.current[i * 2 + 1]?.focus()); }}
+                onEnter={() => refs.current[i * 2 + 1]?.focus()} />
               <span className={l.sku && !l.item ? 'app-warn' : 'app-ellipsis'}>{l.item?.name ?? (l.sku ? 'Référence inconnue sur ce canal' : '')}</span>
               <span className={`is-right app-mono ${short ? 'app-warn' : 'app-muted'}`}>{l.item ? qty(l.item.available) : ''}</span>
               <input className="app-cell is-right app-mono" inputMode="decimal" value={l.qty} aria-label={`Quantité ligne ${i + 1}`}

@@ -5,6 +5,7 @@ import { api, ApiError } from '../api';
 import { go, type Me } from '../App';
 import { roleLabel } from './Home';
 import { ImportWizard } from './ImportWizard';
+import { BrandRules } from './BrandRules';
 
 const ROLES = ['direction', 'commercial', 'adv', 'compta', 'marketing', 'supply', 'appro', 'stock', 'ecommerce', 'reglementaire'];
 const DOMAIN: Record<string, string> = {
@@ -17,15 +18,17 @@ export function Settings({ me, tab, onChanged }: { me: Me; tab?: string; onChang
   const canEdit = me.permissions.settings === 'edit';
   const tabs = [
     ...(canEdit ? [{ id: 'import', label: 'Import Excel' }] : []),
+    { id: 'articles', label: 'Articles et coûts' },
     { id: 'membres', label: 'Membres' },
     { id: 'droits', label: 'Droits par rôle' },
   ];
   const current = tabs.some((t) => t.id === tab) ? tab! : tabs[0]!.id;
   return (
     <div className="app-page">
-      <PageHeader title="Paramètres" description="Catalogue, équipe et accès de chaque rôle." />
+      <PageHeader title="Paramètres" description="Catalogue, règles de la marque, équipe et accès de chaque rôle." />
       <Tabs label="Sections des paramètres" items={tabs} value={current} onChange={(id: string) => go(`parametres/${id}`)} />
       {current === 'import' && <ImportWizard />}
+      {current === 'articles' && <BrandRules canEdit={canEdit} />}
       {current === 'membres' && <Members me={me} canEdit={canEdit} />}
       {current === 'droits' && <Matrix canEdit={canEdit} onChanged={onChanged} />}
     </div>
