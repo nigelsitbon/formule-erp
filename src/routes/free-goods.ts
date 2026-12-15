@@ -29,6 +29,8 @@ const ruleInput = z.object({
   products: z.array(z.string()).default([]),
   ranges: z.array(z.string().trim().min(1)).default([]),
   kinds: z.array(z.enum(KINDS)).default([]),
+  excludeProducts: z.array(z.string()).default([]),
+  allowRoundUp: z.boolean().default(true),
   stackWithRules: z.boolean().default(false),
   stackWithDiscount: z.boolean().default(true),
   priority: z.number().int().default(100),
@@ -61,11 +63,13 @@ const LIST = `SELECT r.id, r.name, r.description, r.active, r.buy_qty, r.free_qt
     ARRAY(SELECT code FROM channels c WHERE c.id = ANY(r.channel_ids) ORDER BY code) AS channels,
     ARRAY(SELECT code FROM parties p WHERE p.id = ANY(r.party_ids) ORDER BY code) AS customers,
     COALESCE((SELECT json_agg(json_build_object('sku', p.sku, 'name', p.name) ORDER BY p.sku) FROM products p WHERE p.id = ANY(r.product_ids)), '[]') AS products,
+    COALESCE((SELECT json_agg(json_build_object('sku', p.sku, 'name', p.name) ORDER BY p.sku) FROM products p WHERE p.id = ANY(r.exclude_product_ids)), '[]') AS exclude_products,
+    r.allow_round_up,
     (SELECT COUNT(DISTINCT l.order_id) FROM sales_order_lines l WHERE l.free_rule_id = r.id)::int AS orders
   FROM free_goods_rules r LEFT JOIN products rp ON rp.id = r.reward_product_id`;
 
 const COLS = ['name', 'description', 'active', 'buy_qty', 'free_qty', 'counting', 'reward', 'reward_product_id', 'repeat', 'max_free', 'min_order_amount',
-  'channel_ids', 'party_ids', 'countries', 'product_ids', 'ranges', 'kinds', 'stack_with_rules', 'stack_with_discount', 'priority', 'valid_from', 'valid_to'];
+  'channel_ids', 'party_ids', 'countries', 'product_ids', 'ranges', 'kinds', 'stack_with_rules', 'stack_with_discount', 'priority', 'valid_from', 'valid_to', 'exclude_product_ids', 'allow_round_up'];
 
 export function registerFreeGoods(app: FastifyInstance, { ctx, need }: Guards) {
   app.get('/free-goods-rules', { preHandler: need('view', 'sales') }, async (req) =>
@@ -80,7 +84,8 @@ export function registerFreeGoods(app: FastifyInstance, { ctx, need }: Guards) {
       b.repeat, b.maxFree ?? null, b.minOrderAmount ?? null,
       await ids(db, 'channels', b.channels, 'Canal'), await ids(db, 'parties', b.customers, 'Client'),
       b.countries, await productIds(db, b.products), b.ranges, b.kinds,
-      b.stackWithRules, b.stackWithDiscount, b.priority, b.validFrom ?? null, b.validTo ?? null];
+      b.stackWithRules, b.stackWithDiscount, b.priority, b.validFrom ?? null, b.validTo ?? null,
+      await productIds(db, b.excludeProducts), b.allowRoundUp];
     if (id) {
       const set = COLS.map((c, i) => `${c} = $${i + 2}`).join(', ');
       const r = await db.query(`UPDATE free_goods_rules SET ${set}, updated_at = now(), updated_by = app_user() WHERE id = $1 RETURNING id`, [id, ...values]);

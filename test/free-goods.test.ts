@@ -90,6 +90,22 @@ describe('règles de gratuité', () => {
     expect(freeOf(o)).toHaveLength(2);
   });
 
+  it('arrondit au-dessus sur demande du commercial, et exclut les articles choisis', async () => {
+    let o = await ok('POST', '/orders/CD-000001/free-goods/round-up', { rule: sixPlusOne, on: true }, commercial);
+    expect(freeOf(o)).toEqual([['SN100', 3, '6+1 France'], ['HA30', 1, '6+1 France']]);
+    expect(o.free_goods.rounded_up).toEqual([{ id: sixPlusOne, name: '6+1 France' }]);
+    o = await ok('POST', '/orders/CD-000001/free-goods/round-up', { rule: sixPlusOne, on: false }, commercial);
+    expect(freeOf(o)).toEqual([['SN100', 2, '6+1 France'], ['HA30', 1, '6+1 France']]);
+    await ok('PUT', `/free-goods-rules/${sixPlusOne}`, { name: '6+1 France', buyQty: 6, freeQty: 1, channels: ['FRANCE'], excludeProducts: ['HA30'], allowRoundUp: false });
+    o = await ok('PUT', '/orders/CD-000001', { customer: 'SPA1', lines: [{ sku: 'SN100', qty: 13 }, { sku: 'HA30', qty: 6 }] });
+    expect(freeOf(o)).toEqual([['SN100', 2, '6+1 France']]);
+    const res = await call('POST', '/orders/CD-000001/free-goods/round-up', { rule: sixPlusOne, on: true });
+    expect(res.statusCode).toBe(403);
+    await ok('PUT', `/free-goods-rules/${sixPlusOne}`, { name: '6+1 France', buyQty: 6, freeQty: 1, channels: ['FRANCE'] });
+    o = await ok('PUT', '/orders/CD-000001', { customer: 'SPA1', lines: [{ sku: 'SN100', qty: 13 }, { sku: 'HA30', qty: 6 }] });
+    expect(freeOf(o)).toHaveLength(2);
+  });
+
   it('ne s’applique pas hors périmètre (canal export)', async () => {
     const o = await ok('POST', '/orders', { customer: 'DUBAI', channel: 'EXPORT', lines: [{ sku: 'SN100', qty: 12 }] });
     expect(freeOf(o)).toEqual([]);
@@ -139,7 +155,7 @@ describe('règles de gratuité', () => {
 describe('moteur de gratuités', () => {
   const base: FreeRule = { id: 'a', name: 'A', buy_qty: 6, free_qty: 1, counting: 'per_article', reward: 'same', reward_product_id: null,
     repeat: true, max_free: null, min_order_amount: null, channel_ids: [], party_ids: [], countries: [], product_ids: [], ranges: [], kinds: [],
-    stack_with_rules: false, stack_with_discount: true, priority: 100, valid_from: null, valid_to: null };
+    stack_with_rules: false, stack_with_discount: true, priority: 100, valid_from: null, valid_to: null, exclude_product_ids: [], allow_round_up: true };
   const line = (productId: string, qty: number, unitPrice = 10): PaidLine => ({ productId, sku: productId, name: productId, kind: 'finished', range: null, qty, unitPrice, discountPercent: 0 });
   const o = { channelId: null, partyId: 'c', country: 'FR', date: '2026-12-15' };
 
@@ -152,6 +168,12 @@ describe('moteur de gratuités', () => {
     expect(computeFreeGoods([base, b], [line('p', 12)], o).free).toEqual([{ productId: 'p', qty: 2, ruleId: 'a' }]);
     const both = computeFreeGoods([{ ...base, stack_with_rules: true }, { ...b, stack_with_rules: true }], [line('p', 12)], o).free;
     expect(both).toEqual([{ productId: 'p', qty: 2, ruleId: 'a' }, { productId: 'p', qty: 2, ruleId: 'b' }]);
+  });
+
+  it('exclut des articles et arrondit la tranche entamée si demandé', () => {
+    expect(computeFreeGoods([{ ...base, exclude_product_ids: ['p'] }], [line('p', 12), line('q', 6)], o).free).toEqual([{ productId: 'q', qty: 1, ruleId: 'a' }]);
+    expect(computeFreeGoods([base], [line('p', 11)], o, [], ['a']).free).toEqual([{ productId: 'p', qty: 2, ruleId: 'a' }]);
+    expect(computeFreeGoods([{ ...base, allow_round_up: false }], [line('p', 11)], o, [], ['a']).free).toEqual([{ productId: 'p', qty: 1, ruleId: 'a' }]);
   });
 
   it('filtre par pays et par type d’article', () => {

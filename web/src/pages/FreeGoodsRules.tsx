@@ -13,7 +13,8 @@ export interface FreeRule {
   counting: 'per_article' | 'combined'; reward: 'same' | 'cheapest' | 'product'; reward_product: string | null; reward_product_name: string | null;
   repeat: boolean; max_free: number | null; min_order_amount: number | null; countries: string[]; ranges: string[]; kinds: string[];
   stack_with_rules: boolean; stack_with_discount: boolean; priority: number; valid_from: string | null; valid_to: string | null;
-  channels: string[]; customers: string[]; products: { sku: string; name: string }[]; orders: number;
+  channels: string[]; customers: string[]; products: { sku: string; name: string }[]; exclude_products: { sku: string; name: string }[];
+  allow_round_up: boolean; orders: number;
 }
 type Form = Omit<FreeRule, 'id' | 'orders'>;
 
@@ -23,7 +24,7 @@ const frDate = (d: string) => new Date(d).toLocaleDateString('fr-FR');
 const EMPTY: Form = {
   name: '', description: null, active: true, buy_qty: 6, free_qty: 1, counting: 'per_article', reward: 'same', reward_product: null, reward_product_name: null,
   repeat: true, max_free: null, min_order_amount: null, countries: [], ranges: [], kinds: [], stack_with_rules: false, stack_with_discount: true,
-  priority: 100, valid_from: null, valid_to: null, channels: [], customers: [], products: [],
+  priority: 100, valid_from: null, valid_to: null, channels: [], customers: [], products: [], exclude_products: [], allow_round_up: true,
 };
 
 // Modèles pour démarrer : les offres les plus courantes en cosmétique B2B.
@@ -48,7 +49,8 @@ export function ruleSentence(f: Form) {
 export function scopeSentence(f: Form, kindLabels: Record<string, string>) {
   const parts: string[] = [];
   const items = [...f.kinds.map((k) => kindLabels[k] ?? k), ...f.ranges.map((r) => `gamme ${r}`), ...f.products.map((p) => p.sku)];
-  parts.push(items.length ? `Articles : ${items.join(', ')}` : 'Tous les articles');
+  const except = f.exclude_products.length ? ` sauf ${f.exclude_products.map((p) => p.sku).join(', ')}` : '';
+  parts.push(items.length ? `Articles : ${items.join(', ')}${except}` : `Tous les articles${except}`);
   const who = [...f.channels.map((c) => `canal ${c}`), ...f.countries, ...f.customers];
   parts.push(who.length ? `pour ${who.join(', ')}` : 'pour tous les clients');
   if (f.min_order_amount) parts.push(`dès ${euro(f.min_order_amount)} HT de commande`);
@@ -106,6 +108,7 @@ function RulePanel({ initial, ranges, onClose, onSaved }: { initial: FreeRule | 
   const [channels, setChannels] = React.useState<{ code: string; name: string }[]>([]);
   const [customers, setCustomers] = React.useState<{ code: string; name: string; country: string | null }[]>([]);
   const [pick, setPick] = React.useState('');
+  const [excludePick, setExcludePick] = React.useState('');
   const [gift, setGift] = React.useState(f.reward_product ?? '');
   const [error, setError] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
@@ -122,6 +125,7 @@ function RulePanel({ initial, ranges, onClose, onSaved }: { initial: FreeRule | 
         counting: f.counting, reward: f.counting === 'per_article' && f.reward === 'cheapest' ? 'same' : f.reward, rewardProduct: f.reward === 'product' ? f.reward_product : null,
         repeat: f.repeat, maxFree: f.max_free || null, minOrderAmount: f.min_order_amount || null, channels: f.channels, customers: f.customers,
         countries: f.countries, products: f.products.map((p) => p.sku), ranges: f.ranges, kinds: f.kinds,
+        excludeProducts: f.exclude_products.map((p) => p.sku), allowRoundUp: f.allow_round_up,
         stackWithRules: f.stack_with_rules, stackWithDiscount: f.stack_with_discount, priority: f.priority, validFrom: f.valid_from || null, validTo: f.valid_to || null,
       };
       await api(id ? `/free-goods-rules/${id}` : '/free-goods-rules', { method: id ? 'PUT' : 'POST', json });
@@ -160,6 +164,8 @@ function RulePanel({ initial, ranges, onClose, onSaved }: { initial: FreeRule | 
             onPick={(h) => { setGift(h.sku); set({ reward_product: h.sku, reward_product_name: h.name }); }} />}
           <Switch label="À chaque tranche" checked={f.repeat} onChange={() => set({ repeat: !f.repeat })}
             hint={f.repeat ? `Activé : ${f.buy_qty * 2} achetés donnent ${f.free_qty * 2} offerts.` : `Désactivé : l'offre ne joue qu'une fois, même pour ${f.buy_qty * 3} achetés.`} />
+          <Switch label="Le commercial peut arrondir la tranche entamée" checked={f.allow_round_up} onChange={() => set({ allow_round_up: !f.allow_round_up })}
+            hint={f.allow_round_up ? `Activé : sur un devis, il peut offrir la tranche commencée (${f.buy_qty - 1} achetés → ${f.free_qty} offert${f.free_qty > 1 ? 's' : ''}). Le geste est tracé.` : 'Désactivé : seules les tranches complètes donnent des offerts.'} />
           <Input label="Plafond d'offerts par commande (facultatif)" type="number" min={1} value={f.max_free ?? ''}
             onChange={(e: React.ChangeEvent<HTMLInputElement>) => set({ max_free: int(e.target.value) || null })} hint="Limite le coût d'une très grosse commande. Vide : pas de plafond." />
         </section>
@@ -172,6 +178,10 @@ function RulePanel({ initial, ranges, onClose, onSaved }: { initial: FreeRule | 
           <ArticlePicker label="Articles précis" value={pick} onChange={setPick} kinds={['finished', 'kit', 'bulk', 'service']} placeholder="Ajouter un article…"
             onPick={(h) => { if (!f.products.some((p) => p.sku === h.sku)) set({ products: [...f.products, { sku: h.sku, name: h.name }] }); setPick(''); }} />
           {f.products.length > 0 && <div className="app-chips">{f.products.map((p) => <Tag key={p.sku} onRemove={() => set({ products: f.products.filter((x) => x.sku !== p.sku) })}>{p.sku} · {p.name}</Tag>)}</div>}
+          <ArticlePicker label="Sauf ces articles" value={excludePick} onChange={setExcludePick} kinds={['finished', 'kit', 'bulk', 'service']} placeholder="Exclure un article…"
+            onPick={(h) => { if (!f.exclude_products.some((p) => p.sku === h.sku)) set({ exclude_products: [...f.exclude_products, { sku: h.sku, name: h.name }] }); setExcludePick(''); }} />
+          <p className="app-muted app-small">Pour sortir de l'offre un échantillon, un accessoire ou un produit déjà en promotion, même s'il fait partie d'un type ou d'une gamme cochés.</p>
+          {f.exclude_products.length > 0 && <div className="app-chips">{f.exclude_products.map((p) => <Tag key={p.sku} onRemove={() => set({ exclude_products: f.exclude_products.filter((x) => x.sku !== p.sku) })}>{p.sku} · {p.name}</Tag>)}</div>}
         </section>
 
         <section className="app-subsection app-stack">

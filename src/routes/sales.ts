@@ -275,6 +275,24 @@ export function registerSales(app: FastifyInstance, { ctx, need }: Guards) {
     });
   });
 
+  // Arrondir la tranche entamée d'une offre sur un devis (5 achetés sur 6 → 1 offert), si l'offre l'autorise.
+  app.post('/orders/:number/free-goods/round-up', { preHandler: need('edit', 'sales') }, async (req) => {
+    const b = z.object({ rule: z.string().uuid(), on: z.boolean() }).parse(req.body);
+    return withContext(ctx(req), async (db) => {
+      const o = await lockOrder(db, (req.params as { number: string }).number);
+      if (o.status !== 'draft') throw new HttpError(409, 'Commande déjà confirmée : ses gratuités ne changent plus');
+      const r = (await db.query<{ allow_round_up: boolean; name: string }>('SELECT allow_round_up, name FROM free_goods_rules WHERE id = $1', [b.rule])).rows[0];
+      if (!r) throw new HttpError(404, 'Offre inconnue');
+      if (b.on && !r.allow_round_up) throw new HttpError(403, `L'offre « ${r.name} » ne permet pas d'arrondir la tranche entamée`);
+      await db.query(
+        `UPDATE sales_orders SET free_rules_round_up = CASE WHEN $2 THEN array(SELECT DISTINCT unnest(free_rules_round_up || $3::uuid))
+                                                            ELSE array_remove(free_rules_round_up, $3::uuid) END WHERE id = $1`, [o.id, b.on, b.rule]);
+      await applyFreeGoods(db, o.id);
+      await audit(db, 'sales_order', o.id, b.on ? 'free_goods_round_up' : 'free_goods_round_down', { rule: b.rule });
+      return orderDetail(db, o.number);
+    });
+  });
+
   // Confirmer : le devis devient une commande et le stock est réservé. Ce qui manque reste en reliquat.
   app.post('/orders/:number/confirm', { preHandler: need('edit', 'sales') }, async (req) =>
     withContext(ctx(req), async (db) => {

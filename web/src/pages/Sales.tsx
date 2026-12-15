@@ -94,7 +94,7 @@ interface OrderDetail {
   external_ref: string | null; notes: string | null; salesperson: string | null; total_net: number; total_tax: number; total_gross: number; to_invoice: boolean;
   lines: { seq: number; sku: string; name: string; qty: string; qty_shipped: string; qty_cancelled: string; qty_reserved: string; qty_backorder: number; qty_invoiced: string;
     available: string; unit_price: string; discount_percent: string; is_free: boolean; free_rule: string | null; free_rule_id: string | null; vat_rate: string; amount_net: number }[];
-  free_goods: { hints: { ruleId: string; rule: string; message: string }[]; off: { id: string; name: string }[] };
+  free_goods: { hints: { ruleId: string; rule: string; message: string; canRoundUp?: boolean }[]; off: { id: string; name: string }[]; rounded_up: { id: string; name: string }[] };
   shipments: { number: string; shipped_on: string; lines: { sku: string; lot: string | null; qty: string }[] }[];
   invoices: { number: string; issued_on: string; due_on: string; total_gross: string; balance: string }[];
 }
@@ -315,7 +315,8 @@ function OrderPage({ me, number }: { me: Me; number: string }) {
       ]} />
 
       {o.status === 'draft' && <FreeGoodsBar o={o} canSell={canSell} busy={busy}
-        toggle={(rule, off) => act('free-goods', undefined, { rule, off })} />}
+        toggle={(rule, off) => act('free-goods', undefined, { rule, off })}
+        roundUp={(rule, on) => act('free-goods/round-up', undefined, { rule, on })} />}
 
       <Table density="compact" rowKey="seq" rows={o.lines} columns={[
         { key: 'sku', label: 'Référence', mono: true },
@@ -483,15 +484,21 @@ function CreditForm({ inv, onClose, onDone }: { inv: InvoiceDetail; onClose: () 
 }
 
 // Offres appliquées d'office au devis, conseils pour atteindre la tranche suivante, et offres retirées.
-function FreeGoodsBar({ o, canSell, busy, toggle }: { o: OrderDetail; canSell: boolean; busy: boolean; toggle: (rule: string, off: boolean) => void }) {
+function FreeGoodsBar({ o, canSell, busy, toggle, roundUp }: { o: OrderDetail; canSell: boolean; busy: boolean;
+  toggle: (rule: string, off: boolean) => void; roundUp: (rule: string, on: boolean) => void }) {
   const applied = [...new Map(o.lines.filter((l) => l.free_rule_id).map((l) => [l.free_rule_id!, l.free_rule!])).entries()];
   if (!applied.length && !o.free_goods.hints.length && !o.free_goods.off.length) return null;
+  const rounded = new Set(o.free_goods.rounded_up.map((r) => r.id));
+  const roundable = new Set(o.free_goods.hints.filter((h) => h.canRoundUp).map((h) => h.ruleId));
   return (
     <div className="app-offers">
       {applied.map(([id, name]) => (
         <div key={id} className="app-offers__row">
-          <Badge tone="accent">Offre appliquée</Badge><span>{name}</span>
-          {canSell && <Button size="sm" variant="ghost" disabled={busy} onClick={() => toggle(id, true)}>Retirer de ce devis</Button>}
+          <Badge tone="accent">Offre appliquée</Badge><span>{name}{rounded.has(id) && <span className="app-muted"> · tranches entamées offertes</span>}</span>
+          {canSell && <span className="app-offers__actions">
+            {rounded.has(id) && <Button size="sm" variant="ghost" disabled={busy} onClick={() => roundUp(id, false)}>Annuler l'arrondi</Button>}
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => toggle(id, true)}>Retirer de ce devis</Button>
+          </span>}
         </div>))}
       {o.free_goods.off.map((r) => (
         <div key={r.id} className="app-offers__row app-muted">
@@ -499,6 +506,11 @@ function FreeGoodsBar({ o, canSell, busy, toggle }: { o: OrderDetail; canSell: b
           {canSell && <Button size="sm" variant="ghost" disabled={busy} onClick={() => toggle(r.id, false)}>Remettre</Button>}
         </div>))}
       {o.free_goods.hints.map((h, i) => <div key={i} className="app-offers__row app-offers__hint"><Badge tone="warning">Conseil</Badge><span>{h.message}</span></div>)}
+      {canSell && [...roundable].map((id) => (
+        <div key={`r-${id}`} className="app-offers__row app-muted">
+          <span>Geste commercial : offrir aussi les tranches entamées de « {o.free_goods.hints.find((h) => h.ruleId === id)!.rule} ».</span>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => roundUp(id, true)}>Arrondir au-dessus</Button>
+        </div>))}
     </div>
   );
 }

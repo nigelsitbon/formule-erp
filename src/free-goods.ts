@@ -20,6 +20,8 @@ export interface FreeRule {
   product_ids: string[];
   ranges: string[];
   kinds: string[];
+  exclude_product_ids: string[];
+  allow_round_up: boolean;
   stack_with_rules: boolean;
   stack_with_discount: boolean;
   priority: number;
@@ -40,7 +42,7 @@ export interface PaidLine {
 
 export interface OrderContext { channelId: string | null; partyId: string; country: string | null; date: string }
 export interface FreeLine { productId: string; qty: number; ruleId: string }
-export interface Hint { ruleId: string; rule: string; message: string }
+export interface Hint { ruleId: string; rule: string; message: string; canRoundUp?: boolean }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n > 1 ? many : one}`;
 const fmtQty = (n: number) => String(Math.round(n * 1000) / 1000).replace('.', ',');
@@ -55,16 +57,20 @@ export function ruleApplies(r: FreeRule, o: OrderContext) {
 }
 
 export function inScope(r: FreeRule, l: PaidLine) {
+  if (r.exclude_product_ids.includes(l.productId)) return false;
   if (r.product_ids.length && !r.product_ids.includes(l.productId)) return false;
   if (r.ranges.length && !(l.range && r.ranges.some((x) => x.toLowerCase() === l.range!.toLowerCase()))) return false;
   if (r.kinds.length && !r.kinds.includes(l.kind)) return false;
   return true;
 }
 
-// Nombre de tranches atteintes pour une quantité.
-const tiers = (r: FreeRule, q: number) => (q < r.buy_qty ? 0 : r.repeat ? Math.floor(q / r.buy_qty) : 1);
+// Nombre de tranches atteintes pour une quantité. Arrondi : la tranche entamée compte (5 achetés sur 6 → 1 offert).
+const tiers = (r: FreeRule, q: number, up: boolean) => {
+  if (up && q > 0) return r.repeat ? Math.ceil(q / r.buy_qty) : 1;
+  return q < r.buy_qty ? 0 : r.repeat ? Math.floor(q / r.buy_qty) : 1;
+};
 
-export function computeFreeGoods(rules: FreeRule[], lines: PaidLine[], o: OrderContext, off: string[] = []) {
+export function computeFreeGoods(rules: FreeRule[], lines: PaidLine[], o: OrderContext, off: string[] = [], roundUp: string[] = []) {
   const free: FreeLine[] = [];
   const hints: Hint[] = [];
   const orderNet = lines.reduce((s, l) => s + l.qty * l.unitPrice * (1 - l.discountPercent / 100), 0);
@@ -93,12 +99,14 @@ export function computeFreeGoods(rules: FreeRule[], lines: PaidLine[], o: OrderC
     const given: FreeLine[] = [];
     for (const g of groups.values()) {
       const q = g.reduce((s, l) => s + l.qty, 0);
-      const t = tiers(r, q);
+      const up = r.allow_round_up && roundUp.includes(r.id);
+      const t = tiers(r, q, up);
       const label = r.counting === 'combined' ? 'du périmètre' : `de ${g[0]!.sku}`;
-      if (t === 0 || r.repeat) {
+      if (!up && (t === 0 || r.repeat)) {
         const left = r.buy_qty - (q % r.buy_qty);
-        if (left > 0 && left <= Math.max(1, Math.ceil(r.buy_qty / 2)))
-          hints.push({ ruleId: r.id, rule: r.name, message: `Encore ${fmtQty(left)} ${label} pour ${plural(r.free_qty, 'offert')} de plus (« ${r.name} »)` });
+        if (left > 0 && left < r.buy_qty && left <= Math.max(1, Math.ceil(r.buy_qty / 2)))
+          hints.push({ ruleId: r.id, rule: r.name, message: `Encore ${fmtQty(left)} ${label} pour ${plural(r.free_qty, 'offert')} de plus (« ${r.name} »)`,
+            canRoundUp: r.allow_round_up });
       }
       let qtyFree = Math.min(t * r.free_qty, budget);
       if (qtyFree <= 0) continue;
@@ -132,7 +140,7 @@ export function computeFreeGoods(rules: FreeRule[], lines: PaidLine[], o: OrderC
 
 const RULE_COLUMNS = `id, name, buy_qty, free_qty, counting, reward, reward_product_id, repeat, max_free, min_order_amount::float8 AS min_order_amount,
   channel_ids::text[] AS channel_ids, party_ids::text[] AS party_ids, countries, product_ids::text[] AS product_ids, ranges, kinds,
-  stack_with_rules, stack_with_discount, priority, to_char(valid_from, 'YYYY-MM-DD') AS valid_from, to_char(valid_to, 'YYYY-MM-DD') AS valid_to`;
+  exclude_product_ids::text[] AS exclude_product_ids, allow_round_up, stack_with_rules, stack_with_discount, priority, to_char(valid_from, 'YYYY-MM-DD') AS valid_from, to_char(valid_to, 'YYYY-MM-DD') AS valid_to`;
 
 export async function loadActiveRules(db: pg.PoolClient) {
   return (await db.query<FreeRule>(`SELECT ${RULE_COLUMNS} FROM free_goods_rules WHERE active ORDER BY priority, created_at`)).rows;
@@ -141,12 +149,13 @@ export async function loadActiveRules(db: pg.PoolClient) {
 // Recalcule les lignes offertes automatiquement d'une commande en brouillon.
 // Les gratuités saisies à la main (sans règle) ne sont jamais touchées et ne comptent pas comme achetées.
 export async function applyFreeGoods(db: pg.PoolClient, orderId: string) {
-  const o = (await db.query<{ channel_id: string | null; party_id: string; country: string | null; date: string; off: string[] }>(
-    `SELECT o.channel_id, o.party_id, p.country, to_char(o.ordered_on, 'YYYY-MM-DD') AS date, o.free_rules_off::text[] AS off
+  const o = (await db.query<{ channel_id: string | null; party_id: string; country: string | null; date: string; off: string[]; up: string[] }>(
+    `SELECT o.channel_id, o.party_id, p.country, to_char(o.ordered_on, 'YYYY-MM-DD') AS date, o.free_rules_off::text[] AS off,
+            o.free_rules_round_up::text[] AS up
      FROM sales_orders o JOIN parties p ON p.id = o.party_id WHERE o.id = $1`, [orderId])).rows[0]!;
   await db.query('DELETE FROM sales_order_lines WHERE order_id = $1 AND free_rule_id IS NOT NULL', [orderId]);
   const lines = await paidLines(db, orderId);
-  const { free, hints } = computeFreeGoods(await loadActiveRules(db), lines, { channelId: o.channel_id, partyId: o.party_id, country: o.country, date: o.date }, o.off);
+  const { free, hints } = computeFreeGoods(await loadActiveRules(db), lines, { channelId: o.channel_id, partyId: o.party_id, country: o.country, date: o.date }, o.off, o.up);
   const vat = (await db.query<{ vat_rate: string }>('SELECT vat_rate FROM sales_order_lines WHERE order_id = $1 LIMIT 1', [orderId])).rows[0]?.vat_rate ?? 20;
   let seq = Number((await db.query<{ m: string }>('SELECT COALESCE(MAX(seq), 0) AS m FROM sales_order_lines WHERE order_id = $1', [orderId])).rows[0]!.m);
   for (const f of free) {
@@ -170,13 +179,15 @@ async function paidLines(db: pg.PoolClient, orderId: string): Promise<PaidLine[]
 
 // Conseils et offres d'une commande, pour l'écran : sans rien écrire.
 export async function freeGoodsInfo(db: pg.PoolClient, orderId: string) {
-  const o = (await db.query<{ channel_id: string | null; party_id: string; country: string | null; date: string; off: string[]; status: string }>(
-    `SELECT o.channel_id, o.party_id, p.country, to_char(o.ordered_on, 'YYYY-MM-DD') AS date, o.free_rules_off::text[] AS off, o.status::text AS status
+  const o = (await db.query<{ channel_id: string | null; party_id: string; country: string | null; date: string; off: string[]; up: string[]; status: string }>(
+    `SELECT o.channel_id, o.party_id, p.country, to_char(o.ordered_on, 'YYYY-MM-DD') AS date, o.free_rules_off::text[] AS off,
+            o.free_rules_round_up::text[] AS up, o.status::text AS status
      FROM sales_orders o JOIN parties p ON p.id = o.party_id WHERE o.id = $1`, [orderId])).rows[0]!;
   const rules = await loadActiveRules(db);
   const ctxO = { channelId: o.channel_id, partyId: o.party_id, country: o.country, date: o.date };
-  const { hints } = o.status === 'draft' ? computeFreeGoods(rules, await paidLines(db, orderId), ctxO, o.off) : { hints: [] };
+  const { hints } = o.status === 'draft' ? computeFreeGoods(rules, await paidLines(db, orderId), ctxO, o.off, o.up) : { hints: [] };
   const names = new Map(rules.map((r) => [r.id, r.name]));
   const off = o.off.map((id) => ({ id, name: names.get(id) ?? 'Offre supprimée' }));
-  return { hints, off };
+  const roundedUp = o.up.map((id) => ({ id, name: names.get(id) ?? 'Offre supprimée' }));
+  return { hints, off, rounded_up: roundedUp };
 }

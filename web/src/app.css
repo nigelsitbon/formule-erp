@@ -117,7 +117,7 @@ select.app-cell { appearance: auto; }
 /* Offres de gratuité sur un devis */
 .app-offers { display: flex; flex-direction: column; gap: var(--space-2); padding: 12px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .app-offers__row { display: flex; align-items: center; gap: 12px; min-height: 32px; }
-.app-offers__row .fm-btn { margin-left: auto; }
+.app-offers__row > .fm-btn, .app-offers__actions { margin-left: auto; display: flex; gap: 4px; }
 
 /* Règles de gratuité */
 .app-rulesentence { font-size: 1.05rem; padding: 14px 16px; background: var(--sunken); border-radius: var(--radius-md); }
