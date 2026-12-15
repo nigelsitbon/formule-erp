@@ -42,8 +42,9 @@ TEST_DATABASE_URL=postgres://formule:formule@localhost:5432/formule_test npm tes
    ```
 2. Variables d'environnement :
    ```bash
-   scalingo --app formule-erp env-set JWT_SECRET="$(openssl rand -hex 32)"
+   scalingo --app formule-erp env-set JWT_SECRET="$(openssl rand -hex 32)" NODE_ENV=production
    ```
+   `SIGNUP_OPEN=true` ouvre l'inscription libre d'une marque : à ne poser qu'en démonstration, jamais en production.
    `SCALINGO_POSTGRESQL_URL` est fourni par l'addon et lu automatiquement.
 3. Relier le dépôt GitHub dans le tableau de bord Scalingo (déploiement automatique de `main`), ou `git push scalingo main`.
 
@@ -54,8 +55,13 @@ Le `Procfile` lance l'API (`web`) et applique les migrations après chaque dépl
 | Méthode | Route | Rôle |
 | --- | --- | --- |
 | GET | `/health` | Santé de l'app et de la base |
-| POST | `/signup` | Inscription d'une marque et de son premier utilisateur (rôle direction) |
-| POST | `/login` | Connexion, choix de la marque si plusieurs |
+| GET | `/auth/config` | Dit si l'inscription libre est ouverte |
+| POST | `/signup` | Inscription d'une marque et de son premier utilisateur (rôle direction) ; fermée sauf `SIGNUP_OPEN=true` |
+| POST | `/login` | Connexion, choix de la marque si plusieurs ; pose le cookie de session |
+| POST | `/logout` | Coupe la session en cours |
+| GET | `/sessions` | Mes connexions ouvertes |
+| DELETE | `/sessions/:id` | Couper une de mes connexions |
+| POST | `/settings/members/revoke-sessions` | Couper toutes les connexions d'un membre (départ, appareil perdu) |
 | GET | `/me` | Marque, utilisateur et rôles courants |
 | GET, POST | `/products` | Produits finis, composants, vrac |
 | GET, POST | `/parties` | Tiers : clients, distributeurs, fournisseurs, façonniers, logisticiens |
@@ -89,3 +95,16 @@ donne la feuille, la ligne et la raison. Réimporter le même fichier ne crée p
 ## Suite (phase 1)
 
 Devis et proformas, commandes avec états de ligne, envois partiels et lots servis, factures, avoirs, échéances, encaissements, tableau de bord.
+
+## Sécurité des connexions
+
+- **Inscription libre fermée** par défaut ; une marque est ouverte par un administrateur Formule.
+- **Sessions révocables** : chaque connexion est une ligne `auth_sessions`, vérifiée à chaque requête. Durée maximale 12 h, coupée après 4 h sans activité, coupée à la déconnexion ou par la direction.
+- **Cookie `HttpOnly`, `SameSite=Strict`, `Secure` en production** : le code des écrans ne voit jamais le jeton. Avec le cookie, toute écriture doit porter l'en-tête `x-requested-with: formule` (protection contre les requêtes forgées). Les clients API peuvent utiliser `Authorization: Bearer`.
+- **Verrouillage** après 5 mots de passe faux (15 min, doublé à chaque nouvel échec) ; une adresse inconnue répond comme un mauvais mot de passe, dans le même temps.
+- **Limite par adresse IP** : 10 tentatives de connexion ou d'inscription par minute, 600 requêtes par minute en tout.
+- **En-têtes** : CSP stricte, HSTS en production, `frame-ancestors 'none'`, `nosniff`.
+- **Journaux en ajout seul** : `audit_log` et `auth_events` (connexions, échecs, verrouillages, déconnexions) refusent toute modification ou suppression.
+- Mots de passe : 12 caractères au moins, hachés en scrypt. Double facteur ou SSO Microsoft 365 : en attente de la décision d'architecture D4.
+
+Réglages regroupés dans `src/security.ts` (`SECURITY`).
