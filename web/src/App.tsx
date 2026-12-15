@@ -13,6 +13,7 @@ import { Production } from './pages/Production';
 export interface Me {
   brand: { id: string; name: string; slug: string };
   brands?: { slug: string; name: string }[];
+  repriseBc?: boolean;
   user: { name: string; email: string };
   roles: string[];
   permissions: Record<string, 'none' | 'view' | 'edit'>;

@@ -21,6 +21,7 @@ import { registerBoms } from './routes/boms.js';
 import { KINDS, loadSettings, nextCode, saveSettings } from './brand-settings.js';
 import { registerSales } from './routes/sales.js';
 import { registerFreeGoods } from './routes/free-goods.js';
+import { registerReprise, repriseAvailable } from './routes/reprise.js';
 
 const ROLES = [
   'direction', 'commercial', 'adv', 'compta', 'marketing',
@@ -242,7 +243,7 @@ export function buildApp(opts: AppOptions) {
       // Les marques dont l'utilisateur est membre, pour le sélecteur du menu
       const brands = (await db.query(`SELECT b.slug, b.name FROM memberships m JOIN brands b ON b.id = m.brand_id
                                        WHERE m.user_id = app_user() ORDER BY b.name`)).rows;
-      return { brand, brands, user, roles: req.access!.roles, permissions: req.access!.permissions, menus: menusFor(req.access!.permissions) };
+      return { brand, brands, user, repriseBc: repriseAvailable(user.email), roles: req.access!.roles, permissions: req.access!.permissions, menus: menusFor(req.access!.permissions) };
     }));
 
   // Changer de marque : la connexion en cours est fermée et une nouvelle est ouverte sur l'autre marque, si l'utilisateur en est membre.
@@ -373,6 +374,7 @@ export function buildApp(opts: AppOptions) {
   registerSales(app, { auth, ctx, need });
   registerBoms(app, { auth, ctx, need });
   registerFreeGoods(app, { auth, ctx, need });
+  registerReprise(app, { auth, ctx, need });
 
   // Écrans : le build Vite (web/dist) est servi par la même application, donc même domaine et pas de CORS.
   // La navigation passe par l'ancre (#/catalogue), le serveur n'a que index.html et les fichiers du build à servir.
