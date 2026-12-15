@@ -92,6 +92,35 @@ describe('import Excel du catalogue', () => {
     expect(res.rows.find((r: { spec: string }) => r.spec === 'prix')).toMatchObject({ key: 'X-1 · FRANCE', action: 'create', label: '6,50 € HT' });
   });
 
+  it('recode les nouveaux articles selon la codification et garde l’ancien code, reconnu partout', async () => {
+    const bc = makeXlsx({
+      Articles: [['Code article', 'Désignation', 'Nature'], ['AR009001', 'Gommage sucre 200 ml', 'PF'], ['POT-200', 'Pot 200 ml', 'AC']],
+      Tarifs: [['Article', 'Circuit', 'PV HT'], ['AR009001', 'FRANCE', '18']],
+      Nomenclatures: [['Produit', 'Composant', 'Quantité'], ['AR009001', 'POT-200', '1']],
+    });
+    const mapping = (await app.inject({ method: 'POST', url: '/import/catalogue/analyze', payload: bc, headers: { authorization: `Bearer ${token}`, 'content-type': XLSX } })).json().mapping;
+    const q = `?recode=true&mapping=${encodeURIComponent(JSON.stringify(mapping))}`;
+    const first = (await upload(bc, q)).json();
+    expect(first.saved).toBe(true);
+    const created = first.rows.filter((r: { spec: string }) => r.spec === 'produits');
+    expect(created).toEqual([
+      expect.objectContaining({ key: 'PF-00002', action: 'create', label: 'Gommage sucre 200 ml · ancienne réf. AR009001' }),
+      expect.objectContaining({ key: 'AC-00001', action: 'create' }),
+    ]);
+    const auth = { authorization: `Bearer ${token}` };
+    // PF-001 existe déjà (test précédent) : le numéro suivant est 2. La fiche s'ouvre par l'ancien code, le prix et la nomenclature sont rattachés au nouveau
+    const sheet = (await app.inject({ method: 'GET', url: '/products/AR009001', headers: auth })).json();
+    expect(sheet.product).toMatchObject({ sku: 'PF-00002', legacy_ref: 'AR009001' });
+    expect(sheet.prices[0]).toMatchObject({ channel: 'FRANCE' });
+    expect(sheet.boms[0].lines[0].sku).toBe('AC-00001');
+    const hits = (await app.inject({ method: 'GET', url: '/products/search?q=ar009001', headers: auth })).json();
+    expect(hits[0]).toMatchObject({ sku: 'PF-00002', legacy_ref: 'AR009001' });
+    // réimport du même fichier : les codes restent figés, rien n'est créé en double
+    const again = (await upload(bc, q)).json();
+    expect(again.summary.produits).toMatchObject({ create: 0, unchanged: 2 });
+    expect(again.summary.nomenclatures).toMatchObject({ create: 0 });
+  });
+
   it("refuse un fichier qui n'est pas un classeur", async () => {
     expect((await upload(Buffer.from('pas un zip'))).statusCode).toBe(400);
   });

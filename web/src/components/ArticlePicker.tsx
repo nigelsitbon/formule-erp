@@ -6,7 +6,7 @@ import { kindLabel, kindTone } from '../kinds';
 
 // Choix d'un article dans un catalogue de milliers de références : on tape un bout de code ou de nom,
 // le serveur renvoie les meilleures correspondances. Flèches + Entrée, ou clic. « Créer » en bas de liste.
-export interface ArticleHit { sku: string; name: string; kind: string; unit?: string; has_bom?: boolean; extra?: React.ReactNode }
+export interface ArticleHit { sku: string; legacy_ref?: string | null; name: string; kind: string; unit?: string; has_bom?: boolean; extra?: React.ReactNode }
 
 export function ArticlePicker({ value, onChange, onPick, onCreate, kinds, search, placeholder, ariaLabel, className, inputRef, onEnter, label }: {
   value: string; onChange: (v: string) => void; onPick: (hit: ArticleHit) => void; onCreate?: (text: string) => void;
@@ -79,7 +79,7 @@ export function ArticlePicker({ value, onChange, onPick, onCreate, kinds, search
               onMouseEnter={() => setActive(i)} onClick={() => choose(i)}>
               {'hit' in o ? <>
                 <span className="app-mono app-picker__code">{o.hit.sku}</span>
-                <span className="app-picker__name">{o.hit.name}</span>
+                <span className="app-picker__name">{o.hit.name}{o.hit.legacy_ref && <span className="app-muted app-small"> · anc. {o.hit.legacy_ref}</span>}</span>
                 {o.hit.extra}
                 <Badge tone={kindTone(o.hit.kind)}>{kindLabel(o.hit.kind)}</Badge>
               </> : <span>+ Créer l'article « {o.create} »</span>}

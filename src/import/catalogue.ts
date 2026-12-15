@@ -1,4 +1,5 @@
 import type pg from 'pg';
+import { loadSettings, nextCode, type Kind } from '../brand-settings.js';
 import { HttpError } from '../errors.js';
 import { addSupplier, ensureLot, partyId, productId, setChannelPrice, subcontractorLocation, upsertBom } from '../routes/catalogue.js';
 import type { Sheets } from './xlsx.js';
@@ -54,6 +55,7 @@ export const SPECS: SheetSpec[] = [
     { key: 'volumeUnit', label: 'Unité de contenance', aliases: ['unite contenance', 'unite volume', 'unite'] },
     { key: 'ean', label: 'EAN', aliases: ['ean', 'gencode', 'gencod', 'ean13', 'code barre'] },
     { key: 'lot', label: 'Suivi par lot', aliases: ['suivi par lot', 'lot', 'gestion lot'] },
+    { key: 'legacyRef', label: 'Ancienne référence', aliases: ['ancienne reference', 'ancienne ref', 'ancien code', 'code bc', 'ref bc', 'ancien sku'] },
   ] },
   { key: 'achats', label: 'Prix d\'achat', sheetNames: ['achats', 'prix achat', 'prix d achat', 'fournisseurs prix', 'tarifs fournisseurs'], fields: [
     { key: 'sku', label: 'Référence article', required: true, aliases: ['reference', 'sku', 'composant', 'ref', 'article'] },
@@ -173,7 +175,9 @@ function number(raw: string, field: string): number | undefined {
 }
 const yes = (raw: string) => !['non', 'no', 'false', '0'].includes(norm(raw));
 
-export async function importCatalogue(db: pg.PoolClient, sheets: Sheets, mapping: Mapping = proposeMapping(sheets)): Promise<ImportReport> {
+// recode : les articles nouveaux reçoivent un code de la codification de la marque ; le code du fichier devient leur ancienne référence.
+export async function importCatalogue(db: pg.PoolClient, sheets: Sheets, mapping: Mapping = proposeMapping(sheets), opts: { recode?: boolean } = {}): Promise<ImportReport> {
+  const settings = opts.recode ? await loadSettings(db) : null;
   const report: ImportReport = { ok: true, counts: {}, errors: [], rows: [], summary: {} };
   const count = (k: string) => { report.counts[k] = (report.counts[k] ?? 0) + 1; };
   const eur = (n: number) => `${n.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 4 })} €`;
@@ -233,26 +237,37 @@ export async function importCatalogue(db: pg.PoolClient, sheets: Sheets, mapping
     if (!r.get('sku') || !r.get('name')) throw new Error('référence et nom obligatoires');
     if (!kind) throw new Error(`type inconnu : « ${r.get('kind')} » (produit fini, coffret, vrac, matière première, conditionnement ou service)`);
     const unit = norm(r.get('volumeUnit'));
-    const before = (await db.query('SELECT name, kind::text AS kind, range_name, volume, volume_unit, ean, lot_tracked FROM products WHERE sku = $1', [r.get('sku')])).rows[0];
+    const fileCode = r.get('sku');
+    // Un article déjà connu, par son code ou son ancienne référence, garde son code : un code attribué est figé.
+    const before = (await db.query(
+      `SELECT id, sku, legacy_ref, name, kind::text AS kind, range_name, volume, volume_unit, ean, lot_tracked FROM products
+       WHERE sku = $1 OR lower(legacy_ref) = lower($1) OR ($2 <> '' AND lower(legacy_ref) = lower($2))
+       ORDER BY (sku = $1) DESC LIMIT 1`, [fileCode, r.get('legacyRef')])).rows[0];
     // Une colonne absente du fichier ne vide pas l'information déjà connue : on garde l'existant.
     const keep = <T>(field: string, value: T, existing: T) => (r.has(field) || !before ? value : existing);
-    const vals = { name: r.get('name'), kind,
+    const sku: string = before?.sku ?? (settings ? await nextCode(db, settings, kind as Kind) : fileCode);
+    const legacy = r.get('legacyRef') || (before ? before.legacy_ref : settings ? fileCode : null) || null;
+    const vals = { name: r.get('name'), kind, legacy,
       range: keep('range', r.get('range') || null, before?.range_name),
       volume: keep('volume', number(r.get('volume'), 'contenance') ?? null, before?.volume === null || before?.volume === undefined ? null : Number(before.volume)),
       unit: keep('volumeUnit', ['ml', 'g'].includes(unit) ? unit : null, before?.volume_unit),
       ean: keep('ean', r.get('ean') || null, before?.ean),
-      lot: keep('lot', r.get('lot') ? yes(r.get('lot')) : kind === 'finished', before?.lot_tracked) };
-    await db.query(
-      `INSERT INTO products (brand_id, sku, name, kind, range_name, volume, volume_unit, ean, lot_tracked)
-       VALUES (app_brand(), $1, $2, $3, $4, $5, $6, $7, $8)
-       ON CONFLICT (brand_id, sku) DO UPDATE SET name = EXCLUDED.name, kind = EXCLUDED.kind, range_name = EXCLUDED.range_name,
-         volume = EXCLUDED.volume, volume_unit = EXCLUDED.volume_unit, ean = EXCLUDED.ean, lot_tracked = EXCLUDED.lot_tracked`,
-      [r.get('sku'), vals.name, kind, vals.range, vals.volume, vals.unit, vals.ean, vals.lot]);
-    const o = { key: r.get('sku'), label: vals.name };
+      lot: keep('lot', r.get('lot') ? yes(r.get('lot')) : ['finished', 'kit', 'bulk', 'raw_material'].includes(kind), before?.lot_tracked) };
+    if (before) {
+      await db.query(
+        `UPDATE products SET name = $2, kind = $3, range_name = $4, volume = $5, volume_unit = $6, ean = $7, lot_tracked = $8, legacy_ref = $9 WHERE id = $1`,
+        [before.id, vals.name, kind, vals.range, vals.volume, vals.unit, vals.ean, vals.lot, vals.legacy]);
+    } else {
+      await db.query(
+        `INSERT INTO products (brand_id, sku, name, kind, unit, range_name, volume, volume_unit, ean, lot_tracked, legacy_ref)
+         VALUES (app_brand(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+        [sku, vals.name, kind, ['raw_material', 'bulk'].includes(kind) ? 'kg' : 'u', vals.range, vals.volume, vals.unit, vals.ean, vals.lot, vals.legacy]);
+    }
+    const o = { key: sku, label: vals.legacy && vals.legacy !== sku ? `${vals.name} · ancienne réf. ${vals.legacy}` : vals.name };
     if (!before) return { ...o, action: 'create' };
     const diff = changes([['nom', before.name, vals.name], ['type', before.kind, kind], ['gamme', before.range_name, vals.range],
       ['contenance', before.volume === null ? null : Number(before.volume), vals.volume], ['unité', before.volume_unit, vals.unit],
-      ['EAN', before.ean, vals.ean], ['suivi par lot', before.lot_tracked, vals.lot]]);
+      ['EAN', before.ean, vals.ean], ['suivi par lot', before.lot_tracked, vals.lot], ['ancienne réf.', before.legacy_ref, vals.legacy]]);
     return diff.length ? { ...o, action: 'update', detail: diff.join(' ; ') } : { ...o, action: 'unchanged' };
   });
 
@@ -261,7 +276,7 @@ export async function importCatalogue(db: pg.PoolClient, sheets: Sheets, mapping
     if (!Number.isFinite(unit)) throw new Error('prix unitaire ou prix au mille obligatoire');
     const before = (await db.query<{ unit_price: string }>(
       `SELECT ps.unit_price FROM product_suppliers ps JOIN products p ON p.id = ps.product_id JOIN parties v ON v.id = ps.vendor_id
-       WHERE p.sku = $1 AND v.code = $2 AND ps.vendor_ref = $3`, [r.get('sku'), r.get('vendor'), r.get('vendorRef')])).rows[0];
+       WHERE (p.sku = $1 OR lower(p.legacy_ref) = lower($1)) AND v.code = $2 AND ps.vendor_ref = $3`, [r.get('sku'), r.get('vendor'), r.get('vendorRef')])).rows[0];
     await addSupplier(db, r.get('sku'), { vendorCode: r.get('vendor'), vendorRef: r.get('vendorRef') || undefined,
       vendorDescription: r.get('description') || undefined, unitPrice: unit, moq: number(r.get('moq'), 'MOQ'),
       packaging: r.get('packaging') || undefined, isDefault: true,
@@ -306,7 +321,7 @@ export async function importCatalogue(db: pg.PoolClient, sheets: Sheets, mapping
     const channel = r.get('channel').toUpperCase();
     const before = (await db.query<{ unit_price: string }>(
       `SELECT cp.unit_price FROM channel_prices cp JOIN channels c ON c.id = cp.channel_id JOIN products p ON p.id = cp.product_id
-       WHERE p.sku = $1 AND c.code = $2 AND cp.valid_from <= CURRENT_DATE ORDER BY cp.valid_from DESC LIMIT 1`, [r.get('sku'), channel])).rows[0];
+       WHERE (p.sku = $1 OR lower(p.legacy_ref) = lower($1)) AND c.code = $2 AND cp.valid_from <= CURRENT_DATE ORDER BY cp.valid_from DESC LIMIT 1`, [r.get('sku'), channel])).rows[0];
     if (before && Number(before.unit_price) === price) return { key: `${r.get('sku')} · ${channel}`, label: `${eur(price)} HT`, action: 'unchanged' };
     await setChannelPrice(db, channel, r.get('sku'), price);
     const o = { key: `${r.get('sku')} · ${channel}`, label: `${eur(price)} HT${ttc !== undefined ? ` (${eur(ttc)} TTC)` : ''}` };
@@ -357,11 +372,14 @@ async function activeBomState(db: pg.PoolClient, sku: string, sub: string, proce
     'SELECT id, processing_cost FROM boms WHERE product_id = $1 AND subcontractor_id IS NOT DISTINCT FROM $2 AND active', [pid, sid])).rows[0];
   if (!bom) return 'none';
   if (Number(bom.processing_cost) !== processing) return 'different';
+  // Comparaison par article (et non par code) : un fichier aux anciens codes reconnaît la même nomenclature.
   const current = (await db.query<{ sku: string; qty: string; unit: string; scrap_pct: string }>(
-    'SELECT p.sku, l.qty, l.unit, l.scrap_pct FROM bom_lines l JOIN products p ON p.id = l.component_id WHERE l.bom_id = $1', [bom.id])).rows;
+    'SELECT l.component_id::text AS sku, l.qty, l.unit, l.scrap_pct FROM bom_lines l WHERE l.bom_id = $1', [bom.id])).rows;
   const key = (s: string, q: number, u: string, sc: number) => `${s}|${q}|${u}|${sc}`;
   const a = current.map((c) => key(c.sku, Number(c.qty), c.unit, Number(c.scrap_pct))).sort();
-  const b = lines.map((l) => key(l.componentSku, l.qty, l.unit, l.scrapPct)).sort();
+  const b: string[] = [];
+  for (const l of lines) b.push(key(await productId(db, l.componentSku), l.qty, l.unit, l.scrapPct));
+  b.sort();
   return a.length === b.length && a.every((x, i) => x === b[i]) ? 'same' : 'different';
 }
 

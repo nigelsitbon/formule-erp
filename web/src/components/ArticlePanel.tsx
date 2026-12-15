@@ -21,6 +21,7 @@ export function ArticlePanel({ initialText, kinds, canPrice, onClose, onSaved }:
   // Texte tapé dans une recherche (souvent en majuscules) : remis en forme de phrase pour la désignation.
   const [name, setName] = React.useState(initialText && !looksLikeCode(initialText) ? initialText.charAt(0).toUpperCase() + initialText.slice(1).toLowerCase() : '');
   const [unit, setUnit] = React.useState('u');
+  const [legacy, setLegacy] = React.useState('');
   const [lot, setLot] = React.useState(true);
   const [extra, setExtra] = React.useState({ range: '', volume: '', volumeUnit: 'ml', ean: '' });
   const [buy, setBuy] = React.useState({ on: false, vendor: '', source: 'quote', ref: '', date: '', until: '', price: '', moq: '' });
@@ -51,7 +52,7 @@ export function ArticlePanel({ initialText, kinds, canPrice, onClose, onSaved }:
         await api('/parties', { json: { code: vendorCode, name: newVendor.trim(), roles: ['vendor'] } });
       }
       const a = await api<{ sku: string; name: string; kind: Kind }>('/products', { json: {
-        sku: sku.trim() || undefined, name: name.trim(), kind, unit, lotTracked: lot,
+        sku: sku.trim() || undefined, name: name.trim(), kind, unit, lotTracked: lot, legacyRef: legacy.trim() || undefined,
         ...(kind === 'finished' || kind === 'kit' ? { rangeName: extra.range || undefined, ean: extra.ean || undefined,
           volume: extra.volume ? n(extra.volume) : undefined, volumeUnit: extra.volume ? extra.volumeUnit : undefined } : {}),
       } });
@@ -95,12 +96,15 @@ export function ArticlePanel({ initialText, kinds, canPrice, onClose, onSaved }:
           onChange={(e: React.ChangeEvent<HTMLInputElement>) => setName(e.target.value)} />
         <div className="app-formgrid app-formgrid--2">
           <Input label="Code" value={sku} placeholder={suggested} className="app-mono-input"
-            hint={sku ? 'Code saisi à la main' : `Laissez vide : le code ${suggested} sera attribué`}
+            hint={`${sku ? 'Code saisi à la main' : `Laissez vide : ${suggested} sera attribué`}. Il ne changera plus.`}
             onChange={(e: React.ChangeEvent<HTMLInputElement>) => setSku(e.target.value.toUpperCase())} />
           <Select label="Unité de gestion" value={unit} onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setUnit(e.target.value)}
             hint={unit === 'u' ? 'Compté à la pièce' : 'Compté au poids ou au volume'}
             options={[{ value: 'u', label: 'Unité (pièce)' }, { value: 'kg', label: 'Kilogramme' }, { value: 'g', label: 'Gramme' }, { value: 'l', label: 'Litre' }, { value: 'ml', label: 'Millilitre' }]} />
         </div>
+        <Input label="Ancienne référence (facultatif)" value={legacy} placeholder="ex. code dans votre ancien logiciel"
+          hint="Gardée pour retrouver l'article par son ancien code et le reconnaître dans vos fichiers."
+          onChange={(e: React.ChangeEvent<HTMLInputElement>) => setLegacy(e.target.value)} />
         <Switch label="Suivi par lot" checked={lot} onChange={() => setLot(!lot)}
           hint={lot ? 'Chaque entrée en stock porte un numéro de lot et une date : indispensable pour un rappel produit.' : 'Pas de numéro de lot : adapté aux articles sans risque sanitaire (étuis, cales).'} />
 

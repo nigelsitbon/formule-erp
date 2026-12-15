@@ -9,7 +9,7 @@ interface Line { componentId: string; qty: number; scrapPct: number }
 interface Bom { id: string; productId: string; subcontractor: string | null; subcontractorName: string | null; version: number; processing: number; output: number; lines: Line[] }
 interface Supplier { id: string; vendor: string; vendorName: string; base: number; moq: number | null; source: string; sourceRef: string | null;
   quotedOn: string | null; validUntil: string | null; expired: boolean; expiringSoon: boolean; breaks: { min: number; price: number }[] }
-export interface Article { id: string; sku: string; name: string; kind: string; unit: string }
+export interface Article { id: string; sku: string; legacy_ref: string | null; name: string; kind: string; unit: string }
 
 export interface Cost { unit: number | null; missing: number; expired: number; via: 'bom' | 'supplier' | 'none'; bomId?: string }
 
@@ -26,7 +26,7 @@ export class CostEngine {
   static async load(db: pg.PoolClient, settings: BrandSettings): Promise<CostEngine> {
     const days = settings.costing.quoteWarningDays;
     const [arts, bomRows, lineRows, supRows, breakRows] = await Promise.all([
-      db.query<Article>(`SELECT id, sku, name, kind::text AS kind, unit FROM products`),
+      db.query<Article>(`SELECT id, sku, legacy_ref, name, kind::text AS kind, unit FROM products`),
       db.query(`SELECT b.id, b.product_id, b.version, b.processing_cost, b.output_qty, s.code AS sub, s.name AS sub_name
                 FROM boms b LEFT JOIN parties s ON s.id = b.subcontractor_id WHERE b.active`),
       db.query(`SELECT l.bom_id, l.component_id, l.qty, l.scrap_pct FROM bom_lines l JOIN boms b ON b.id = l.bom_id WHERE b.active`),
@@ -36,7 +36,9 @@ export class CostEngine {
       db.query(`SELECT product_supplier_id, min_qty, unit_price FROM supplier_price_breaks ORDER BY min_qty`),
     ]);
     const articles = new Map(arts.rows.map((a) => [a.id, a]));
-    const bySku = new Map(arts.rows.map((a) => [a.sku, a]));
+    const bySku = new Map<string, Article>();
+    for (const a of arts.rows) if (a.legacy_ref) bySku.set(a.legacy_ref, a);
+    for (const a of arts.rows) bySku.set(a.sku, a);   // le code actuel l'emporte sur une ancienne référence identique
     const lines = new Map<string, Line[]>();
     for (const l of lineRows.rows) {
       const list = lines.get(l.bom_id) ?? [];

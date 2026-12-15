@@ -48,7 +48,7 @@ export function BrandRules({ canEdit }: { canEdit: boolean }) {
         <div>
           <h2 className="fm-text-heading">Codification des articles</h2>
           <p className="app-muted">À la création d'un article, le code est proposé selon son type : un préfixe, puis un numéro qui suit le plus grand déjà pris.
-            Un code reconnaissable d'un coup d'œil évite les erreurs en atelier et chez le logisticien. Les codes existants ne changent pas.</p>
+            Un code reconnaissable d'un coup d'œil évite les erreurs en atelier et chez le logisticien. Un code attribué est figé : il ne change plus, même si vous modifiez ces règles. À l'import, vos anciens codes peuvent être gardés comme « ancienne référence ».</p>
         </div>
         <Select label="Séparateur" value={s.codification.separator} disabled={!canEdit}
           onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setS({ ...s, codification: { ...s.codification, separator: e.target.value as '-' } })}

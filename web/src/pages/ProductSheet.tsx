@@ -7,7 +7,7 @@ import { kindLabel, kindTone } from '../kinds';
 interface Line { sku: string; name: string; kind?: string; qty: string; unit: string | null; unitPrice?: string | number | null }
 interface Bom { id: string; version: number; name: string | null; subcontractor: string | null; processing_cost?: string; components_cost?: string; unit_cost?: string; missing_prices?: number; lines: Line[] }
 interface Sheet {
-  product: { sku: string; name: string; kind: string; ean: string | null; range_name: string | null; volume: string | null; volume_unit: string | null; lot_tracked: boolean };
+  product: { sku: string; legacy_ref?: string | null; name: string; kind: string; ean: string | null; range_name: string | null; volume: string | null; volume_unit: string | null; lot_tracked: boolean };
   suppliers?: { vendor: string; vendor_name: string; vendor_ref: string | null; unit_price: string; moq: string | null; packaging: string | null; is_default: boolean }[];
   boms?: Bom[];
   prices?: { channel: string; unit_price: string; valid_from: string; ratio?: number | null; suggested?: number | null }[];
@@ -40,10 +40,12 @@ export function ProductSheet({ sku }: { sku: string; me: Me }) {
   return (
     <div className="app-page">
       {back}
-      <PageHeader title={p.name} description={<span className="app-row"><span className="app-mono">{p.sku}</span><Badge tone={kindTone(p.kind)}>{kindLabel(p.kind)}</Badge></span>} />
+      <PageHeader title={p.name} description={<span className="app-row"><span className="app-mono">{p.sku}</span>{p.legacy_ref && <span className="app-muted">ancienne réf. <span className="app-mono">{p.legacy_ref}</span></span>}<Badge tone={kindTone(p.kind)}>{kindLabel(p.kind)}</Badge></span>} />
       <Tabs label="Sections de la fiche" items={tabs} value={current} onChange={setTab} />
 
       {current === 'general' && <DataList items={[
+        { label: 'Code', value: p.sku, mono: true },
+        ...(p.legacy_ref ? [{ label: 'Ancienne référence', value: p.legacy_ref, mono: true }] : []),
         { label: 'Gamme', value: p.range_name ?? '—' },
         { label: 'Contenance', value: p.volume ? `${qty(p.volume)} ${p.volume_unit ?? ''}` : '—', mono: true },
         { label: 'EAN', value: p.ean ?? '—', mono: true },

@@ -5,7 +5,7 @@ import { KINDS, kindLabel, kindTone } from '../kinds';
 import { api } from '../api';
 import { go, type Me } from '../App';
 
-interface Row { sku: string; name: string; kind: string; range_name: string | null; volume: string | null; volume_unit: string | null; list_price?: string | null; active: boolean }
+interface Row { sku: string; legacy_ref?: string | null; name: string; kind: string; range_name: string | null; volume: string | null; volume_unit: string | null; list_price?: string | null; active: boolean }
 
 export function Catalogue({ me }: { me: Me }) {
   const [rows, setRows] = React.useState<Row[] | null>(null);
@@ -19,11 +19,11 @@ export function Catalogue({ me }: { me: Me }) {
   const fold = (t: string) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
   const words = fold(q).split(/\s+/).filter(Boolean);
   const ofType = (rows ?? []).filter((r) => type === 'all' || r.kind === type);
-  const shown = ofType.filter((r) => words.every((w) => fold(`${r.sku} ${r.name}`).includes(w)));
+  const shown = ofType.filter((r) => words.every((w) => fold(`${r.sku} ${r.legacy_ref ?? ''} ${r.name}`).includes(w)));
   const counts = Object.fromEntries(KINDS.map((k) => [k.id, (rows ?? []).filter((r) => r.kind === k.id).length]));
   const canCreate = me.permissions.production === 'edit' || me.permissions.purchasing === 'edit';
   const columns = [
-    { key: 'sku', label: 'Référence', mono: true },
+    { key: 'sku', label: 'Code', mono: true, render: (r: Row) => <span className="app-stack-tight"><span>{r.sku}</span>{r.legacy_ref && <span className="app-muted app-small">anc. {r.legacy_ref}</span>}</span> },
     { key: 'name', label: 'Désignation', primary: true,
       render: (r: Row) => <a className="app-rowlink" href={`#/catalogue/${encodeURIComponent(r.sku)}`}>{r.name}</a> },
     { key: 'kind', label: 'Type', render: (r: Row) => <Badge tone={kindTone(r.kind)}>{kindLabel(r.kind)}</Badge> },

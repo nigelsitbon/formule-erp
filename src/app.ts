@@ -137,6 +137,7 @@ export function buildApp(opts: { jwtSecret: string; logger?: boolean }) {
     name: z.string().trim().min(1),
     kind: z.enum(KINDS).or(z.literal('component').transform(() => 'packaging' as const)),
     unit: z.enum(['u', 'g', 'kg', 'ml', 'l']).optional(),
+    legacyRef: z.string().trim().min(1).max(60).optional(),
     ean: z.string().optional(),
     rangeName: z.string().optional(),
     volume: z.number().positive().optional(),
@@ -147,7 +148,7 @@ export function buildApp(opts: { jwtSecret: string; logger?: boolean }) {
 
   app.get('/products', { preHandler: auth }, async (req) => {
     const rows = await withContext(ctx(req), async (db) =>
-      (await db.query(`SELECT id, sku, name, kind, ean, range_name, volume, volume_unit, list_price, lot_tracked, active
+      (await db.query(`SELECT id, sku, legacy_ref, name, kind, ean, range_name, volume, volume_unit, list_price, lot_tracked, active
                        FROM products ORDER BY sku`)).rows);
     // Le prix catalogue suit le domaine « prix de vente », comme sur la fiche produit.
     return allows(req.access!.permissions, 'sale_prices', 'view') ? rows : rows.map(({ list_price, ...r }) => r);
@@ -161,12 +162,12 @@ export function buildApp(opts: { jwtSecret: string; logger?: boolean }) {
     const words = q.q.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase().split(/\s+/).filter(Boolean).slice(0, 5);
     return withContext(ctx(req), async (db) =>
       (await db.query(
-        `SELECT sku, name, kind::text AS kind, unit, range_name,
+        `SELECT sku, legacy_ref, name, kind::text AS kind, unit, range_name,
                 EXISTS (SELECT 1 FROM boms b WHERE b.product_id = p.id AND b.active) AS has_bom
          FROM products p
          WHERE p.active AND ($1::text[] IS NULL OR p.kind::text = ANY($1))
-           AND (SELECT bool_and(lower(p.sku) LIKE '%' || w || '%' OR translate(lower(p.name), 'àâäéèêëîïôöùûüç', 'aaaeeeeiioouuuc') LIKE '%' || w || '%' OR COALESCE(p.ean = w, false)) FROM unnest($2::text[]) w) IS NOT FALSE
-         ORDER BY (lower(p.sku) = $3) DESC, (lower(p.sku) LIKE $3 || '%') DESC, (lower(p.name) LIKE $3 || '%') DESC, p.sku
+           AND (SELECT bool_and(lower(p.sku) LIKE '%' || w || '%' OR COALESCE(lower(p.legacy_ref) LIKE '%' || w || '%', false) OR translate(lower(p.name), 'àâäéèêëîïôöùûüç', 'aaaeeeeiioouuuc') LIKE '%' || w || '%' OR COALESCE(p.ean = w, false)) FROM unnest($2::text[]) w) IS NOT FALSE
+         ORDER BY (lower(p.sku) = $3 OR COALESCE(lower(p.legacy_ref) = $3, false)) DESC, (lower(p.sku) LIKE $3 || '%') DESC, (lower(p.name) LIKE $3 || '%') DESC, p.sku
          LIMIT $4`, [kinds, words, q.q.trim().toLowerCase(), q.limit])).rows);
   });
 
@@ -181,10 +182,10 @@ export function buildApp(opts: { jwtSecret: string; logger?: boolean }) {
       const sku = p.sku ?? await nextCode(db, await loadSettings(db), p.kind);   // code automatique si laissé vide
       const unit = p.unit ?? (['raw_material', 'bulk'].includes(p.kind) ? 'kg' : 'u');
       const r = (await db.query(
-        `INSERT INTO products (brand_id, sku, name, kind, unit, ean, range_name, volume, volume_unit, list_price, lot_tracked)
-         VALUES (app_brand(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id, sku, name, kind, unit`,
+        `INSERT INTO products (brand_id, sku, name, kind, unit, ean, range_name, volume, volume_unit, list_price, lot_tracked, legacy_ref)
+         VALUES (app_brand(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id, sku, legacy_ref, name, kind, unit`,
         [sku, p.name, p.kind, unit, p.ean ?? null, p.rangeName ?? null, p.volume ?? null, p.volumeUnit ?? null,
-          p.listPrice ?? null, p.lotTracked ?? p.kind !== 'packaging'])).rows[0];
+          p.listPrice ?? null, p.lotTracked ?? p.kind !== 'packaging', p.legacyRef ?? null])).rows[0];
       await db.query(`INSERT INTO audit_log (brand_id, actor_id, entity, entity_id, action) VALUES (app_brand(), app_user(), 'product', $1, 'create')`, [r.id]);
       return r;
     });

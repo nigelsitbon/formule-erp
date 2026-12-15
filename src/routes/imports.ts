@@ -51,7 +51,7 @@ export function registerImports(app: FastifyInstance, { ctx, need }: Guards) {
 
   app.post('/import/catalogue', { preHandler: need('edit', 'settings') }, async (req, reply) => {
     const sheets = workbook(req.body);
-    const q = req.query as { dryRun?: string; mapping?: string };
+    const q = req.query as { dryRun?: string; mapping?: string; recode?: string };
     const dryRun = q.dryRun === 'true';
     const mapping = parseMapping(q.mapping);
     if (mapping) {
@@ -59,7 +59,7 @@ export function registerImports(app: FastifyInstance, { ctx, need }: Guards) {
     }
     try {
       const report = await withContext(ctx(req), async (db) => {
-        const r = await importCatalogue(db, sheets, mapping);
+        const r = await importCatalogue(db, sheets, mapping ?? undefined, { recode: q.recode === 'true' });
         if (!r.ok || dryRun) throw new Rollback(r);
         await db.query(`INSERT INTO audit_log (brand_id, actor_id, entity, action, data) VALUES (app_brand(), app_user(), 'import', 'catalogue', $1)`,
           [JSON.stringify(r.counts)]);

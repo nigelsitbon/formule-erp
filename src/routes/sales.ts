@@ -74,7 +74,7 @@ async function writeLines(db: pg.PoolClient, orderId: string, channelId: string,
   await db.query('DELETE FROM sales_order_lines WHERE order_id = $1', [orderId]);
   let seq = 0;
   for (const l of lines) {
-    const p = (await db.query<{ id: string; name: string; active: boolean }>('SELECT id, name, active FROM products WHERE sku = $1', [l.sku])).rows[0];
+    const p = (await db.query<{ id: string; name: string; active: boolean }>('SELECT id, name, active FROM products WHERE sku = $1 OR lower(legacy_ref) = lower($1) ORDER BY (sku = $1) DESC LIMIT 1', [l.sku])).rows[0];
     if (!p) throw new HttpError(404, `Article inconnu : ${l.sku}`);
     const listed = (await db.query<{ unit_price: string }>(
       `SELECT unit_price FROM channel_prices WHERE product_id = $1 AND channel_id = $2 AND valid_from <= CURRENT_DATE

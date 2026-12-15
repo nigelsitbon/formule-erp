@@ -10,7 +10,8 @@ import { CostEngine } from '../costing.js';
 
 // Résolutions par code métier : l'utilisateur parle en SKU et en codes, jamais en identifiants.
 export async function productId(db: pg.PoolClient, sku: string): Promise<string> {
-  const r = await db.query<{ id: string }>('SELECT id FROM products WHERE sku = $1', [sku]);
+  // Le code actuel d'abord, sinon l'ancienne référence (codes repris d'un ancien système).
+  const r = await db.query<{ id: string }>('SELECT id FROM products WHERE sku = $1 OR lower(legacy_ref) = lower($1) ORDER BY (sku = $1) DESC LIMIT 1', [sku]);
   if (!r.rows[0]) throw new HttpError(404, `Produit inconnu : ${sku}`);
   return r.rows[0].id;
 }
@@ -186,7 +187,8 @@ export function registerCatalogue(app: FastifyInstance, { auth, ctx, need }: Gua
     const { sku } = req.params as { sku: string };
     return withContext(ctx(req), async (db) => {
       const product = (await db.query(
-        `SELECT id, sku, name, kind, ean, range_name, volume, volume_unit, unit, lot_tracked, active FROM products WHERE sku = $1`, [sku])).rows[0];
+        `SELECT id, sku, legacy_ref, name, kind, ean, range_name, volume, volume_unit, unit, lot_tracked, active FROM products
+         WHERE sku = $1 OR lower(legacy_ref) = lower($1) ORDER BY (sku = $1) DESC LIMIT 1`, [sku])).rows[0];
       if (!product) throw new HttpError(404, `Produit inconnu : ${sku}`);
       // Chaque bloc n'est lu que si le rôle y a droit : un champ masqué n'existe pas dans la réponse.
       const p = req.access!.permissions;

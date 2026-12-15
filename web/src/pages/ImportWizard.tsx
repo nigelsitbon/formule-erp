@@ -1,5 +1,5 @@
 import React from 'react';
-import { Alert, Badge, Button, FileUpload, Link, Select, Stepper, Table, Tabs } from '../design-system/Formule.jsx';
+import { Alert, Badge, Button, FileUpload, Link, Select, Stepper, Switch, Table, Tabs } from '../design-system/Formule.jsx';
 import { api } from '../api';
 import { go } from '../App';
 
@@ -33,6 +33,7 @@ export function ImportWizard() {
   const [step, setStep] = React.useState(0);
   const [busy, setBusy] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+  const [recode, setRecode] = React.useState(false);
 
   async function pick(files: FileList | File[]) {
     const f = Array.from(files)[0];
@@ -50,7 +51,7 @@ export function ImportWizard() {
     if (!file || !analysis) return;
     setBusy(dryRun ? 'Vérification ligne par ligne…' : 'Enregistrement…'); setError(null);
     try {
-      const q = new URLSearchParams({ mapping: JSON.stringify(mapping), ...(dryRun ? { dryRun: 'true' } : {}) });
+      const q = new URLSearchParams({ mapping: JSON.stringify(mapping), ...(dryRun ? { dryRun: 'true' } : {}), ...(recode ? { recode: 'true' } : {}) });
       const r = await api<Report>(`/import/catalogue?${q}`, { method: 'POST', body: file, contentType: 'application/octet-stream' });
       setReport(r); setStep(r.saved ? 3 : 2);
       if (r.saved) localStorage.setItem(signature(analysis), JSON.stringify(mapping));
@@ -77,6 +78,12 @@ export function ImportWizard() {
         <FileUpload accept=".xlsx" multiple={false} onFiles={pick} title="Déposez votre classeur .xlsx ici" hint="10 Mo maximum." />
       </div>}
 
+      {step === 1 && analysis && mapping.produits?.sheet && <div className="app-recode">
+        <Switch label="Donner aux nouveaux articles un code de ma codification" checked={recode} onChange={() => setRecode(!recode)}
+          hint={recode
+            ? "Chaque nouvel article reçoit un code selon son type (PF-00001, MP-00001…), réglable dans Articles et coûts. Le code de votre fichier devient son « ancienne référence » : il reste cherchable et reconnu dans les prochains imports."
+            : "Les articles gardent le code de votre fichier. Activez cette option si vous voulez repartir sur une codification propre sans perdre vos anciens codes."} />
+      </div>}
       {step === 1 && analysis && <MappingStep analysis={analysis} mapping={mapping} onChange={setMapping} fileName={file?.name ?? ''}
         onBack={restart} onNext={() => run(true)} busy={!!busy} />}
 

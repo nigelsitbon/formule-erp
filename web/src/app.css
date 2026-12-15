@@ -112,3 +112,4 @@ select.app-cell { appearance: auto; }
 .app-rules section + section { padding-top: var(--space-6); border-top: 1px solid var(--line); }
 .app-steps { margin: var(--space-2) 0 0; padding-left: 1.2em; display: flex; flex-direction: column; gap: 4px; }
 .app-rules > section > .fm-field { max-width: 360px; }
+.app-recode { padding: var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); }
