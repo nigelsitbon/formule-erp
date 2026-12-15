@@ -15,7 +15,8 @@
     "migrate": "node dist/db/migrate.js",
     "migrate:dev": "tsx src/db/migrate.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p web/tsconfig.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "bible": "NODE_PATH=$(npm root -g) node scripts/bible-pdf.mjs"
   },
   "dependencies": {
     "@fastify/cookie": "^11.1.5",
@@ -35,6 +36,7 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
+    "marked": "^18.4.2",
     "tsx": "^4.23.16",
     "typescript": "^7.0.2",
     "vite": "^8.4.3",
