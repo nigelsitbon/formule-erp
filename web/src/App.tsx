@@ -1,7 +1,7 @@
 import React from 'react';
 import { AppShell, Avatar, Button, EmptyState, Sidebar } from './design-system/Formule.jsx';
 import type { IconName } from './design-system/Formule';
-import { api, session } from './api';
+import { api } from './api';
 import { Login } from './pages/Login';
 import { Catalogue } from './pages/Catalogue';
 import { ProductSheet } from './pages/ProductSheet';
@@ -43,10 +43,9 @@ export const go = (path: string) => { window.location.hash = '#/' + path; };
 export function App() {
   const route = useRoute();
   const [me, setMe] = React.useState<Me | null>(null);
-  const [loading, setLoading] = React.useState(!!session.get());
+  const [loading, setLoading] = React.useState(true);
 
   const load = React.useCallback(() => {
-    if (!session.get()) { setMe(null); setLoading(false); return; }
     setLoading(true);
     api<Me>('/me').then(setMe).catch(() => setMe(null)).finally(() => setLoading(false));
   }, []);
@@ -66,7 +65,7 @@ export function App() {
       footer={
         <div className="app-row">
           <Avatar name={me.user.name} size="sm" />
-          <Button variant="ghost" size="sm" icon="log-out" onClick={() => { session.clear(); setMe(null); go('connexion'); }}>Se déconnecter</Button>
+          <Button variant="ghost" size="sm" icon="log-out" onClick={() => { api('/logout', { method: 'POST' }).catch(() => null).finally(() => { setMe(null); go('connexion'); }); }}>Se déconnecter</Button>
         </div>
       }
     />

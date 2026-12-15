@@ -48,7 +48,7 @@ export function registerSettings(app: FastifyInstance, { ctx, need }: Guards) {
 
   app.put('/settings/members', { preHandler: need('edit', 'settings') }, async (req, reply) => {
     const b = z.object({ email: z.string().email(), name: z.string().min(1), roles: z.array(ROLE_ENUM).min(1),
-      password: z.string().min(10).optional() }).parse(req.body);
+      password: z.string().min(12, 'Mot de passe provisoire : 12 caractères au moins').optional() }).parse(req.body);
     const email = b.email.toLowerCase();
     await withContext({ ...ctx(req), loginEmail: email }, async (db) => {
       let user = (await db.query<{ id: string }>('SELECT id FROM users WHERE email = $1', [email])).rows[0];

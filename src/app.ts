@@ -6,6 +6,10 @@ import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import fastifyJwt from '@fastify/jwt';
 import { z } from 'zod';
 import { hashPassword, verifyPassword } from './auth.js';
+import {
+  SECURITY, checkSession, clearSessionCookie, createSession, csrfOk, logAuthEvent, readToken,
+  registerSecurity, setSessionCookie,
+} from './security.js';
 import { HttpError } from './errors.js';
 import { allows, loadAccess, menusFor, type Domain, type Permissions } from './permissions.js';
 import { getPool, withContext } from './db/pool.js';
@@ -23,7 +27,7 @@ const ROLES = [
   'supply', 'appro', 'stock', 'ecommerce', 'reglementaire',
 ] as const;
 
-interface Session { userId: string; brandId: string; roles: string[] }
+interface Session { userId: string; brandId: string; roles: string[]; sid: string }
 
 type Hook = (req: FastifyRequest, reply: FastifyReply) => Promise<unknown>;
 export interface Guards {
@@ -43,18 +47,37 @@ declare module '@fastify/jwt' {
   interface FastifyJWT { payload: Session; user: Session }
 }
 
-export function buildApp(opts: { jwtSecret: string; logger?: boolean }) {
-  const app = Fastify({ logger: opts.logger ?? false });
-  app.register(fastifyJwt, { secret: opts.jwtSecret, sign: { expiresIn: '12h' } });
+export interface AppOptions {
+  jwtSecret: string;
+  logger?: boolean;
+  signupOpen?: boolean;      // inscription libre d'une marque : fermée par défaut (SIGNUP_OPEN=true pour l'ouvrir)
+  secureCookies?: boolean;   // vrai en production (HTTPS)
+  rateLimit?: boolean;
+}
+
+export function buildApp(opts: AppOptions) {
+  const app = Fastify({ logger: opts.logger ?? false, trustProxy: true });
+  const signupOpen = opts.signupOpen ?? process.env.SIGNUP_OPEN === 'true';
+  const secure = opts.secureCookies ?? process.env.NODE_ENV === 'production';
+  registerSecurity(app, { secureCookies: secure, rateLimit: opts.rateLimit ?? process.env.NODE_ENV !== 'test' });
+  app.register(fastifyJwt, { secret: opts.jwtSecret, sign: { expiresIn: `${SECURITY.sessionHours}h` } });
 
   const ctx = (req: FastifyRequest) => ({ brandId: req.user.brandId, userId: req.user.userId });
+  // Chaque requête : jeton valide, session encore ouverte en base, appartenance à la marque, droits relus.
   const auth = async (req: FastifyRequest, reply: FastifyReply) => {
+    const t = readToken(req);
+    if (!t) return reply.code(401).send({ error: 'Non connecté' });
     try {
-      await req.jwtVerify();
+      req.user = app.jwt.verify<Session>(t.token);
     } catch {
       return reply.code(401).send({ error: 'Non connecté' });
     }
-    const access = await withContext(ctx(req), (db) => loadAccess(db));
+    if (!csrfOk(req, t.viaCookie)) return reply.code(403).send({ error: 'Requête refusée' });
+    const access = await withContext(ctx(req), async (db) => {
+      if (!req.user.sid || !(await checkSession(db, req.user.sid, req.user.userId))) return 'expired' as const;
+      return loadAccess(db);
+    });
+    if (access === 'expired') return reply.code(401).send({ error: 'Session terminée, reconnectez-vous' });
     if (!access) return reply.code(403).send({ error: "Vous n'avez plus accès à cette marque" });
     req.access = access;
   };
@@ -82,17 +105,23 @@ export function buildApp(opts: { jwtSecret: string; logger?: boolean }) {
   });
 
   // Inscription d'une nouvelle marque : la marque, son premier utilisateur (direction) et ses canaux par défaut
+  // Dit à l'écran de connexion si l'inscription libre d'une marque est ouverte.
+  app.get('/auth/config', async () => ({ signupOpen }));
+
+  // Inscription d'une nouvelle marque : la marque, son premier utilisateur (direction) et ses canaux par défaut.
+  // Fermée par défaut : en production, une marque est créée par un administrateur Formule.
   app.post('/signup', async (req, reply) => {
+    if (!signupOpen) return reply.code(403).send({ error: "L'inscription libre est fermée. Contactez Formule pour ouvrir votre marque." });
     const body = z.object({
       brandName: z.string().min(2),
       slug: z.string().regex(/^[a-z0-9-]{2,40}$/),
       name: z.string().min(1),
       email: z.string().email(),
-      password: z.string().min(10),
+      password: z.string().min(SECURITY.minPasswordLength, `Mot de passe : ${SECURITY.minPasswordLength} caractères au moins`),
     }).parse(req.body);
     const brandId = randomUUID();
     const userId = randomUUID();
-    await withContext({ brandId, userId, loginEmail: body.email.toLowerCase() }, async (db) => {
+    const sid = await withContext({ brandId, userId, loginEmail: body.email.toLowerCase() }, async (db) => {
       await db.query('INSERT INTO brands (id, name, slug) VALUES ($1, $2, $3)', [brandId, body.brandName, body.slug]);
       const existing = await db.query<{ id: string }>('SELECT id FROM users WHERE email = $1', [body.email.toLowerCase()]);
       if (existing.rowCount) throw Object.assign(new Error('email déjà utilisé'), { code: '23505' });
@@ -105,24 +134,105 @@ export function buildApp(opts: { jwtSecret: string; logger?: boolean }) {
       await db.query(`INSERT INTO locations (brand_id, code, name, kind) VALUES ($1, 'DEPOT', 'Entrepôt principal', 'warehouse')`, [brandId]);
       await db.query(`INSERT INTO audit_log (brand_id, actor_id, entity, entity_id, action) VALUES ($1, $2, 'brand', $1, 'signup')`,
         [brandId, userId]);
+      await logAuthEvent(db, 'login', req, userId, body.email.toLowerCase());
+      return createSession(db, userId, brandId, req);
     });
-    const token = app.jwt.sign({ userId, brandId, roles: ['direction'] });
+    const token = app.jwt.sign({ userId, brandId, roles: ['direction'], sid });
+    setSessionCookie(reply, token, secure);
     return reply.code(201).send({ token, brandId });
   });
+
+  // Hachage factice : une adresse inconnue prend le même temps qu'un mauvais mot de passe.
+  const DUMMY_HASH = hashPassword(randomUUID());
 
   app.post('/login', async (req, reply) => {
     const body = z.object({ email: z.string().email(), password: z.string(), brandSlug: z.string().optional() }).parse(req.body);
     const email = body.email.toLowerCase();
-    const user = await withContext({ loginEmail: email }, async (db) =>
-      (await db.query<{ id: string; password_hash: string }>('SELECT id, password_hash FROM users WHERE email = $1', [email])).rows[0]);
-    if (!user || !verifyPassword(body.password, user.password_hash)) return reply.code(401).send({ error: 'Identifiants invalides' });
-    const memberships = await withContext({ userId: user.id }, async (db) =>
+    // Vérification du mot de passe et verrouillage progressif, dans une même transaction.
+    const outcome = await withContext({ loginEmail: email }, async (db) => {
+      const user = (await db.query<{ id: string; password_hash: string; failed_logins: number; locked_minutes: number | null }>(
+        `SELECT id, password_hash, failed_logins,
+                CASE WHEN locked_until > now() THEN ceil(extract(epoch FROM locked_until - now()) / 60)::int END AS locked_minutes
+         FROM users WHERE email = $1 FOR UPDATE`, [email])).rows[0];
+      if (!user) {
+        verifyPassword(body.password, DUMMY_HASH);
+        await logAuthEvent(db, 'login_failed', req, null, email);
+        return { ok: false as const, status: 401, error: 'Identifiants invalides' };
+      }
+      if (user.locked_minutes) {
+        await logAuthEvent(db, 'locked', req, user.id, email);
+        return { ok: false as const, status: 429,
+          error: `Compte verrouillé après plusieurs essais. Réessayez dans ${user.locked_minutes} min.` };
+      }
+      if (!verifyPassword(body.password, user.password_hash)) {
+        const failed = user.failed_logins + 1;
+        const lock = failed >= SECURITY.maxFailedLogins
+          ? SECURITY.lockMinutes * 2 ** Math.min(failed - SECURITY.maxFailedLogins, 6) : null;
+        await db.query(`UPDATE users SET failed_logins = $2,
+                          locked_until = CASE WHEN $3::int IS NULL THEN NULL ELSE now() + make_interval(mins => $3::int) END
+                        WHERE id = $1`, [user.id, failed, lock]);
+        await logAuthEvent(db, lock ? 'locked' : 'login_failed', req, user.id, email);
+        return lock
+          ? { ok: false as const, status: 429, error: `Trop d'essais : compte verrouillé ${lock} min.` }
+          : { ok: false as const, status: 401, error: 'Identifiants invalides' };
+      }
+      await db.query('UPDATE users SET failed_logins = 0, locked_until = NULL WHERE id = $1', [user.id]);
+      return { ok: true as const, userId: user.id };
+    });
+    if (!outcome.ok) return reply.code(outcome.status).send({ error: outcome.error });
+    const userId = outcome.userId;
+    const memberships = await withContext({ userId }, async (db) =>
       (await db.query<{ brand_id: string; slug: string; roles: string[] }>(
         `SELECT m.brand_id, b.slug, m.roles FROM memberships m JOIN brands b ON b.id = m.brand_id WHERE m.user_id = $1`,
-        [user.id])).rows);
+        [userId])).rows);
     const m = body.brandSlug ? memberships.find((x) => x.slug === body.brandSlug) : memberships[0];
     if (!m) return reply.code(403).send({ error: 'Aucun accès à cette marque' });
-    return { token: app.jwt.sign({ userId: user.id, brandId: m.brand_id, roles: m.roles }), brands: memberships.map((x) => x.slug) };
+    const sid = await withContext({ userId, brandId: m.brand_id }, async (db) => {
+      await logAuthEvent(db, 'login', req, userId, email);
+      return createSession(db, userId, m.brand_id, req);
+    });
+    const token = app.jwt.sign({ userId, brandId: m.brand_id, roles: m.roles, sid });
+    setSessionCookie(reply, token, secure);
+    return { token, brands: memberships.map((x) => x.slug) };
+  });
+
+  app.post('/logout', { preHandler: auth }, async (req, reply) => {
+    await withContext(ctx(req), async (db) => {
+      await db.query('UPDATE auth_sessions SET revoked_at = now() WHERE id = $1 AND user_id = app_user()', [req.user.sid]);
+      await logAuthEvent(db, 'logout', req, req.user.userId, null);
+    });
+    clearSessionCookie(reply, secure);
+    return reply.code(204).send();
+  });
+
+  // Mes connexions ouvertes (appareils), pour en couper une ou toutes
+  app.get('/sessions', { preHandler: auth }, async (req) =>
+    withContext(ctx(req), async (db) =>
+      (await db.query(`SELECT id, created_at, last_seen_at, ip, user_agent, id = $1 AS current FROM auth_sessions
+                       WHERE user_id = app_user() AND revoked_at IS NULL AND expires_at > now() ORDER BY last_seen_at DESC`,
+        [req.user.sid])).rows));
+
+  app.delete('/sessions/:id', { preHandler: auth }, async (req, reply) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    await withContext(ctx(req), async (db) => {
+      await db.query('UPDATE auth_sessions SET revoked_at = now() WHERE id = $1 AND user_id = app_user() AND revoked_at IS NULL', [id]);
+      await logAuthEvent(db, 'revoked', req, req.user.userId, null);
+    });
+    return reply.code(204).send();
+  });
+
+  // Couper toutes les connexions d'un membre de la marque (départ, appareil perdu) : droit paramètres en écriture
+  app.post('/settings/members/revoke-sessions', { preHandler: need('edit', 'settings') }, async (req, reply) => {
+    const { email } = z.object({ email: z.string().email() }).parse(req.body);
+    const n = await withContext(ctx(req), async (db) => {
+      const r = await db.query(`UPDATE auth_sessions s SET revoked_at = now() FROM users u
+                                WHERE u.id = s.user_id AND u.email = $1 AND s.brand_id = app_brand() AND s.revoked_at IS NULL`,
+        [email.toLowerCase()]);
+      await db.query(`INSERT INTO audit_log (brand_id, actor_id, entity, action, data) VALUES (app_brand(), app_user(), 'member', 'revoke_sessions', $1)`,
+        [JSON.stringify({ email: email.toLowerCase(), sessions: r.rowCount })]);
+      return r.rowCount ?? 0;
+    });
+    return reply.send({ revoked: n });
   });
 
   app.get('/me', { preHandler: auth }, async (req) =>

@@ -83,7 +83,7 @@ function MemberForm({ member, onClose, onSaved }: { member: Member | null; onClo
         <Input name="name" label="Nom" defaultValue={member?.name} required />
         {!member && <>
           <Input name="email" type="email" label="E-mail" required />
-          <Input name="password" type="text" label="Mot de passe provisoire" minLength={10} required hint="À transmettre à la personne. 10 caractères minimum." />
+          <Input name="password" type="text" label="Mot de passe provisoire" minLength={12} required hint="À transmettre à la personne. 12 caractères minimum." />
         </>}
         <fieldset className="app-roles">
           <legend className="fm-text-label">Rôles</legend>

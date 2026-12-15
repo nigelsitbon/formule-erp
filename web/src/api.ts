@@ -1,24 +1,17 @@
-// Appels à l'API, avec le jeton de session gardé dans le navigateur.
-const KEY = 'formule.token';
-export const session = {
-  get: () => localStorage.getItem(KEY),
-  set: (t: string) => localStorage.setItem(KEY, t),
-  clear: () => localStorage.removeItem(KEY),
-};
+// Appels à l'API. La session vit dans un cookie HttpOnly posé par le serveur : le code de la page
+// ne voit jamais le jeton. L'en-tête x-requested-with prouve au serveur que l'appel vient de nos écrans.
 
 export class ApiError extends Error {
   constructor(public status: number, message: string, public body?: unknown) { super(message); }
 }
 
 export async function api<T = any>(path: string, init: { method?: string; json?: unknown; body?: BodyInit; contentType?: string } = {}): Promise<T> {
-  const headers: Record<string, string> = {};
-  const token = session.get();
-  if (token) headers.authorization = `Bearer ${token}`;
+  const headers: Record<string, string> = { 'x-requested-with': 'formule' };
   let body = init.body;
   if (init.json !== undefined) { headers['content-type'] = 'application/json'; body = JSON.stringify(init.json); }
   if (init.contentType) headers['content-type'] = init.contentType;
-  const res = await fetch(path, { method: init.method ?? (body ? 'POST' : 'GET'), headers, body });
-  if (res.status === 401) { session.clear(); window.location.hash = '#/connexion'; }
+  const res = await fetch(path, { method: init.method ?? (body ? 'POST' : 'GET'), headers, body, credentials: 'same-origin' });
+  if (res.status === 401 && path !== '/login' && path !== '/me') window.location.hash = '#/connexion';
   const data = res.status === 204 ? null : await res.json().catch(() => null);
   if (!res.ok && !(res.status === 422 && data)) throw new ApiError(res.status, data?.error ?? 'Le serveur ne répond pas. Réessayez dans un instant.', data);
   return data as T;
