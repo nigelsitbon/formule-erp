@@ -406,7 +406,7 @@ export function registerSales(app: FastifyInstance, { ctx, need }: Guards) {
   app.post('/invoices/:number/credit-notes', { preHandler: need('edit', 'invoicing') }, async (req, reply) => {
     const b = z.object({ reason: z.string().min(3, 'motif obligatoire'),
       lines: z.array(z.object({ sku: z.string(), qty: num.refine((x) => x > 0) })).optional(),
-      restockLocation: z.string().optional() }).parse(req.body);
+      restock: z.boolean().optional(), restockLocation: z.string().optional() }).parse(req.body);
     const detail = await withContext(ctx(req), async (db) => {
       const number = (req.params as { number: string }).number;
       const inv = (await db.query<{ id: string }>('SELECT id FROM invoices WHERE number = $1 FOR UPDATE', [number])).rows[0];
@@ -428,7 +428,7 @@ export function registerSales(app: FastifyInstance, { ctx, need }: Guards) {
         if (q > 0) throw new HttpError(400, `${want.sku} : on ne peut pas créditer plus que la quantité facturée restante`);
       }
       if (!picks.length) throw new HttpError(409, 'Cette facture est déjà entièrement créditée');
-      const restock = b.restockLocation ? await warehouse(db, b.restockLocation) : null;
+      const restock = b.restock || b.restockLocation ? await warehouse(db, b.restockLocation || undefined) : null;
       const cn = (await db.query<{ id: string; number: string }>(
         `INSERT INTO credit_notes (brand_id, number, invoice_id, reason, total_net, created_by)
          VALUES (app_brand(), next_number('credit_note', 'AV'), $1, $2, 0, app_user()) RETURNING id, number`, [inv.id, b.reason])).rows[0]!;
