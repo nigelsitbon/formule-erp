@@ -1,5 +1,6 @@
 import React from 'react';
-import { Alert, Badge, Button, DataList, EmptyState, Input, Modal, PageHeader, Select, Table } from '../design-system/Formule.jsx';
+import { Alert, Badge, Button, DataList, EmptyState, Input, PageHeader, Select, Table } from '../design-system/Formule.jsx';
+import { Panel } from '../components/Panel';
 import { api, euro, qty } from '../api';
 import { go, type Me } from '../App';
 
@@ -253,14 +254,14 @@ function PartyForm({ onClose, onSaved, role = 'subcontractor' }: { onClose: () =
     } catch (err) { setError((err as Error).message); }
   }
   return (
-    <Modal title={role === 'vendor' ? 'Nouveau fournisseur' : 'Nouveau façonnier'} onClose={onClose}
+    <Panel title={role === 'vendor' ? 'Nouveau fournisseur' : 'Nouveau façonnier'} onClose={onClose}
       footer={<><Button onClick={onClose}>Annuler</Button><Button variant="primary" type="submit" form="party-form">Créer</Button></>}>
       <form id="party-form" className="app-stack" onSubmit={submit}>
         {error && <Alert tone="negative">{error}</Alert>}
         <Input name="name" label="Nom" required />
         <Input name="code" label="Code" required hint="Court et unique, par exemple EUCP" />
       </form>
-    </Modal>
+    </Panel>
   );
 }
 
@@ -296,7 +297,7 @@ function ProductForm({ kind, sku, vendors, canPrice, onClose, onSaved }: {
   }
 
   return (
-    <Modal size="lg" title={isComponent ? 'Nouveau composant' : 'Nouveau produit fini'} onClose={onClose}
+    <Panel size="lg" title={isComponent ? 'Nouveau composant' : 'Nouveau produit fini'} onClose={onClose}
       footer={<><Button onClick={onClose}>Annuler</Button><Button variant="primary" type="submit" form="product-form">Créer</Button></>}>
       <form id="product-form" className="app-stack" onSubmit={submit}>
         {error && <Alert tone="negative">{error}</Alert>}
@@ -343,6 +344,6 @@ function ProductForm({ kind, sku, vendors, canPrice, onClose, onSaved }: {
       </form>
       {newVendor && <PartyForm role="vendor" onClose={() => setNewVendor(false)}
         onSaved={(code) => { setNewVendor(false); api<Party[]>('/parties').then((p) => { setVendorList(p.filter((x) => x.roles.includes('vendor'))); setVendor(code); }); }} />}
-    </Modal>
+    </Panel>
   );
 }

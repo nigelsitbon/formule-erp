@@ -1,5 +1,6 @@
 import React from 'react';
-import { Alert, Badge, Button, Checkbox, DataList, EmptyState, Input, Modal, PageHeader, Select, Table, Tabs } from '../design-system/Formule.jsx';
+import { Alert, Badge, Button, Checkbox, DataList, EmptyState, Input, PageHeader, Select, Table, Tabs } from '../design-system/Formule.jsx';
+import { Panel } from '../components/Panel';
 import { api, euro, qty } from '../api';
 import { go, type Me } from '../App';
 
@@ -237,7 +238,7 @@ function CustomerForm({ onClose, onSaved }: { onClose: () => void; onSaved: (cod
     } catch (err) { setError((err as Error).message); }
   }
   return (
-    <Modal title="Nouveau client" onClose={onClose} footer={<><Button onClick={onClose}>Annuler</Button><Button variant="primary" type="submit" form="customer-form">Créer</Button></>}>
+    <Panel title="Nouveau client" onClose={onClose} footer={<><Button onClick={onClose}>Annuler</Button><Button variant="primary" type="submit" form="customer-form">Créer</Button></>}>
       <form id="customer-form" className="app-stack" onSubmit={submit}>
         {error && <Alert tone="negative">{error}</Alert>}
         <Input name="name" label="Nom" required />
@@ -246,7 +247,7 @@ function CustomerForm({ onClose, onSaved }: { onClose: () => void; onSaved: (cod
         <Input name="country" label="Pays (code à 2 lettres)" defaultValue="FR" maxLength={2} hint="FR : TVA 20 %. Autre pays : TVA 0 %." />
         <Input name="email" type="email" label="E-mail" />
       </form>
-    </Modal>
+    </Panel>
   );
 }
 
@@ -423,7 +424,7 @@ function PaymentForm({ inv, onClose, onDone }: { inv: InvoiceDetail; onClose: ()
     catch (err) { setError((err as Error).message); }
   }
   return (
-    <Modal title={`Paiement sur ${inv.number}`} onClose={onClose} footer={<><Button onClick={onClose}>Annuler</Button><Button variant="primary" type="submit" form="pay-form">Enregistrer</Button></>}>
+    <Panel title={`Paiement sur ${inv.number}`} onClose={onClose} footer={<><Button onClick={onClose}>Annuler</Button><Button variant="primary" type="submit" form="pay-form">Enregistrer</Button></>}>
       <form id="pay-form" className="app-stack" onSubmit={submit}>
         {error && <Alert tone="negative">{error}</Alert>}
         <Input name="amount" label="Montant reçu (€)" defaultValue={Number(inv.balance).toFixed(2)} inputMode="decimal" required />
@@ -431,7 +432,7 @@ function PaymentForm({ inv, onClose, onDone }: { inv: InvoiceDetail; onClose: ()
           { value: 'virement', label: 'Virement' }, { value: 'prelevement', label: 'Prélèvement SEPA' }, { value: 'cheque', label: 'Chèque' }, { value: 'carte', label: 'Carte' }]} />
         <Input name="receivedOn" type="date" label="Reçu le" defaultValue={new Date().toISOString().slice(0, 10)} />
       </form>
-    </Modal>
+    </Panel>
   );
 }
 
@@ -451,7 +452,7 @@ function CreditForm({ inv, onClose, onDone }: { inv: InvoiceDetail; onClose: () 
     } catch (err) { setError((err as Error).message); }
   }
   return (
-    <Modal title={`Avoir sur ${inv.number}`} description="Laissez les quantités vides pour créditer toute la facture."
+    <Panel title={`Avoir sur ${inv.number}`} description="Laissez les quantités vides pour créditer toute la facture."
       onClose={onClose} footer={<><Button onClick={onClose}>Annuler</Button><Button variant="primary" type="submit" form="credit-form">Créer l'avoir</Button></>}>
       <form id="credit-form" className="app-stack" onSubmit={submit}>
         {error && <Alert tone="negative">{error}</Alert>}
@@ -461,6 +462,6 @@ function CreditForm({ inv, onClose, onDone }: { inv: InvoiceDetail; onClose: () 
         <Checkbox label="La marchandise revient en stock" checked={restock} onChange={() => setRestock(!restock)} />
         {restock && <Input name="location" label="Entrepôt de retour (code)" placeholder="Laissez vide pour l'entrepôt principal" />}
       </form>
-    </Modal>
+    </Panel>
   );
 }

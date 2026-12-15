@@ -1,5 +1,6 @@
 import React from 'react';
-import { Alert, Badge, Button, Checkbox, EmptyState, Input, Modal, PageHeader, Select, Table, Tabs } from '../design-system/Formule.jsx';
+import { Alert, Badge, Button, Checkbox, EmptyState, Input, PageHeader, Select, Table, Tabs } from '../design-system/Formule.jsx';
+import { Panel } from '../components/Panel';
 import { api, ApiError } from '../api';
 import { go, type Me } from '../App';
 import { roleLabel } from './Home';
@@ -69,7 +70,7 @@ function MemberForm({ member, onClose, onSaved }: { member: Member | null; onClo
     } catch (err) { setError(err instanceof ApiError ? err.message : 'Enregistrement impossible.'); }
   }
   return (
-    <Modal title={member ? `Modifier ${member.name}` : 'Ajouter un membre'} onClose={onClose}
+    <Panel title={member ? `Modifier ${member.name}` : 'Ajouter un membre'} onClose={onClose}
       footer={<><Button onClick={onClose}>Annuler</Button><Button variant="primary" type="submit" form={formId}>Enregistrer</Button></>}>
       <form id={formId} className="app-stack" onSubmit={submit}>
         {error && <Alert tone="negative">{error}</Alert>}
@@ -84,7 +85,7 @@ function MemberForm({ member, onClose, onSaved }: { member: Member | null; onClo
             onChange={() => setRoles(roles.includes(r) ? roles.filter((x) => x !== r) : [...roles, r])} />)}
         </fieldset>
       </form>
-    </Modal>
+    </Panel>
   );
 }
 
