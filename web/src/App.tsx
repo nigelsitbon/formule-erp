@@ -1,5 +1,5 @@
 import React from 'react';
-import { AppShell, Avatar, Button, EmptyState, Sidebar } from './design-system/Formule.jsx';
+import { AppShell, Avatar, Button, EmptyState, Select, Sidebar } from './design-system/Formule.jsx';
 import type { IconName } from './design-system/Formule';
 import { api } from './api';
 import { Login } from './pages/Login';
@@ -12,6 +12,7 @@ import { Production } from './pages/Production';
 
 export interface Me {
   brand: { id: string; name: string; slug: string };
+  brands?: { slug: string; name: string }[];
   user: { name: string; email: string };
   roles: string[];
   permissions: Record<string, 'none' | 'view' | 'edit'>;
@@ -58,7 +59,12 @@ export function App() {
   const allowed = me.menus.some((m) => m.key === section);
   const nav = (
     <Sidebar
-      brand={me.brand.name}
+      brand={(me.brands?.length ?? 0) > 1
+        ? <Select aria-label="Marque" value={me.brand.slug} options={me.brands!.map((b) => ({ value: b.slug, label: b.name }))}
+            onChange={(e: React.ChangeEvent<HTMLSelectElement>) => {
+              api('/switch-brand', { json: { brandSlug: e.target.value } }).then(() => { go('accueil'); load(); }).catch(() => null);
+            }} />
+        : me.brand.name}
       value={allowed ? section : 'home'}
       onChange={(id: string) => go(SLUG[id]!)}
       items={me.menus.map((m) => ({ id: m.key, label: m.label, icon: ICONS[m.key] as IconName }))}
