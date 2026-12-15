@@ -81,20 +81,39 @@ export const supplierSchema = z.object({
   moq: num.positive().optional(),
   packaging: z.string().optional(),
   isDefault: z.boolean().default(true),
+  // D'où vient le prix : saisi à la main, devis fournisseur (avec validité) ou facture.
+  source: z.enum(['manual', 'quote', 'invoice']).default('manual'),
+  sourceRef: z.string().optional(),
+  quotedOn: z.string().date().optional(),
+  validUntil: z.string().date().optional(),
+  breaks: z.array(z.object({ minQty: num.positive(), unitPrice: num.nonnegative() })).optional(),
 });
 
 export async function addSupplier(db: pg.PoolClient, sku: string, s: z.infer<typeof supplierSchema>) {
   const pid = await productId(db, sku);
   const vid = await partyId(db, s.vendorCode, 'vendor');
   if (s.isDefault) await db.query('UPDATE product_suppliers SET is_default = false WHERE product_id = $1', [pid]);
-  return (await db.query(
-    `INSERT INTO product_suppliers (brand_id, product_id, vendor_id, vendor_ref, vendor_description, unit_price, moq, packaging, is_default)
-     VALUES (app_brand(), $1, $2, $3, $4, $5, $6, $7, $8)
+  const row = (await db.query<{ id: string; unit_price: string }>(
+    `INSERT INTO product_suppliers (brand_id, product_id, vendor_id, vendor_ref, vendor_description, unit_price, moq, packaging, is_default,
+                                    source, source_ref, quoted_on, valid_until, updated_by)
+     VALUES (app_brand(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, app_user())
      ON CONFLICT (product_id, vendor_id, vendor_ref) DO UPDATE
        SET unit_price = EXCLUDED.unit_price, moq = EXCLUDED.moq, packaging = EXCLUDED.packaging,
-           vendor_description = EXCLUDED.vendor_description, is_default = EXCLUDED.is_default
+           vendor_description = EXCLUDED.vendor_description, is_default = EXCLUDED.is_default,
+           source = EXCLUDED.source, source_ref = EXCLUDED.source_ref, quoted_on = EXCLUDED.quoted_on,
+           valid_until = EXCLUDED.valid_until, updated_at = now(), updated_by = EXCLUDED.updated_by
      RETURNING id, unit_price`,
-    [pid, vid, s.vendorRef ?? '', s.vendorDescription ?? null, s.unitPrice, s.moq ?? null, s.packaging ?? null, s.isDefault])).rows[0];
+    [pid, vid, s.vendorRef ?? '', s.vendorDescription ?? null, s.unitPrice, s.moq ?? null, s.packaging ?? null, s.isDefault,
+      s.source, s.sourceRef ?? null, s.quotedOn ?? null, s.validUntil ?? null])).rows[0]!;
+  // Les paliers suivent le prix : un nouveau devis remplace les paliers de l'ancien.
+  if (s.breaks) {
+    await db.query('DELETE FROM supplier_price_breaks WHERE product_supplier_id = $1', [row.id]);
+    for (const b of s.breaks) {
+      await db.query(`INSERT INTO supplier_price_breaks (brand_id, product_supplier_id, min_qty, unit_price) VALUES (app_brand(), $1, $2, $3)`,
+        [row.id, b.minQty, b.unitPrice]);
+    }
+  }
+  return row;
 }
 
 export async function setChannelPrice(db: pg.PoolClient, channelCode: string, sku: string, unitPrice: number, validFrom?: string) {
@@ -165,7 +184,10 @@ export function registerCatalogue(app: FastifyInstance, { auth, ctx, need }: Gua
       const seeBuying = seeCosts || allows(p, 'purchasing', 'view');
       const seeComposition = seeCosts || allows(p, 'production', 'view');
       const suppliers = !seeBuying ? undefined : (await db.query(
-        `SELECT v.code AS vendor, v.name AS vendor_name, ps.vendor_ref, ps.unit_price, ps.moq, ps.packaging, ps.is_default
+        `SELECT v.code AS vendor, v.name AS vendor_name, ps.vendor_ref, ps.unit_price, ps.moq, ps.packaging, ps.is_default,
+                ps.source, ps.source_ref, ps.quoted_on, ps.valid_until,
+                (SELECT json_agg(json_build_object('minQty', b.min_qty, 'unitPrice', b.unit_price) ORDER BY b.min_qty)
+                   FROM supplier_price_breaks b WHERE b.product_supplier_id = ps.id) AS breaks
          FROM product_suppliers ps JOIN parties v ON v.id = ps.vendor_id WHERE ps.product_id = $1 ORDER BY ps.is_default DESC`, [product.id])).rows;
       const boms = !seeComposition ? undefined : (await db.query(
         `SELECT b.id, b.version, b.name, s.code AS subcontractor, b.processing_cost,

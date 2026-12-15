@@ -56,3 +56,15 @@
 .app-iconbtn:hover { background: var(--line); color: var(--ink); }
 .app-totals { display: flex; justify-content: flex-end; }
 .app-totals .fm-datalist { min-width: 320px; }
+
+/* Nomenclature : saisie des composants avec fournisseur et prix du palier */
+.app-entry--bom .app-entry__head, .app-entry--bom .app-entry__row { grid-template-columns: 180px minmax(0, 1fr) 80px 70px 70px 210px 100px 100px 36px; }
+.app-entry--bom.is-noprice .app-entry__head, .app-entry--bom.is-noprice .app-entry__row { grid-template-columns: 180px minmax(0, 1fr) 80px 70px 70px 36px; }
+.app-entry--bom .app-entry__row { min-height: 56px; }
+select.app-cell { appearance: auto; }
+.app-formgrid--3 { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; }
+.app-stack-tight { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.app-small { font-size: 12px; }
+.app-breaks { display: flex; flex-direction: column; gap: var(--space-2); max-width: 520px; }
+.app-entry--bom .app-ellipsis { max-width: 100%; display: block; }
+.app-span2 { grid-column: span 2; }

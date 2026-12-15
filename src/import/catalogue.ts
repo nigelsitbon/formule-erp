@@ -63,6 +63,9 @@ export const SPECS: SheetSpec[] = [
     { key: 'perThousand', label: 'Prix au mille HT', aliases: ['prix au mille', 'prix par mille ht', 'prix au mille ht', 'prix 1000'] },
     { key: 'moq', label: 'Minimum de commande', aliases: ['moq', 'minimum', 'qte mini'] },
     { key: 'packaging', label: 'Conditionnement', aliases: ['conditionnement', 'conditionne', 'colisage'] },
+    { key: 'quoteRef', label: 'N° de devis', aliases: ['n devis', 'no devis', 'numero devis', 'ref devis', 'devis'] },
+    { key: 'quotedOn', label: 'Date du devis', aliases: ['date devis', 'date du devis'] },
+    { key: 'validUntil', label: 'Valable jusqu\'au', aliases: ['valable jusqu au', 'validite', 'fin de validite', 'date de validite'] },
   ] },
   { key: 'nomenclatures', label: 'Nomenclatures', sheetNames: ['nomenclatures', 'nomenclature', 'bom', 'compositions'], fields: [
     { key: 'product', label: 'Produit fini', required: true, aliases: ['produit', 'produit fini', 'sku produit', 'pf', 'article'] },
@@ -260,7 +263,9 @@ export async function importCatalogue(db: pg.PoolClient, sheets: Sheets, mapping
        WHERE p.sku = $1 AND v.code = $2 AND ps.vendor_ref = $3`, [r.get('sku'), r.get('vendor'), r.get('vendorRef')])).rows[0];
     await addSupplier(db, r.get('sku'), { vendorCode: r.get('vendor'), vendorRef: r.get('vendorRef') || undefined,
       vendorDescription: r.get('description') || undefined, unitPrice: unit, moq: number(r.get('moq'), 'MOQ'),
-      packaging: r.get('packaging') || undefined, isDefault: true });
+      packaging: r.get('packaging') || undefined, isDefault: true,
+      source: r.get('quoteRef') ? 'quote' : 'manual', sourceRef: r.get('quoteRef') || undefined,
+      quotedOn: toDate(r.get('quotedOn'), 'date du devis'), validUntil: toDate(r.get('validUntil'), 'validité') });
     const o = { key: `${r.get('sku')} · ${r.get('vendor')}`, label: eur(unit) };
     if (!before) return { ...o, action: 'create' };
     return Number(before.unit_price) === unit ? { ...o, action: 'unchanged' }
@@ -357,4 +362,19 @@ async function activeBomState(db: pg.PoolClient, sku: string, sub: string, proce
   const a = current.map((c) => key(c.sku, Number(c.qty), c.unit, Number(c.scrap_pct))).sort();
   const b = lines.map((l) => key(l.componentSku, l.qty, l.unit, l.scrapPct)).sort();
   return a.length === b.length && a.every((x, i) => x === b[i]) ? 'same' : 'different';
+}
+
+// Date d'un classeur : numéro de série Excel, JJ/MM/AAAA ou AAAA-MM-JJ.
+export function toDate(v: string, label: string): string | undefined {
+  const t = v.trim();
+  if (!t) return undefined;
+  if (/^\d+(\.\d+)?$/.test(t)) {
+    const d = new Date(Date.UTC(1899, 11, 30) + Math.floor(Number(t)) * 86400000);
+    return d.toISOString().slice(0, 10);
+  }
+  let m = t.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/);
+  if (m) return `${m[3]}-${m[2]!.padStart(2, '0')}-${m[1]!.padStart(2, '0')}`;
+  m = t.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+  throw new Error(`${label} illisible : « ${t} »`);
 }
