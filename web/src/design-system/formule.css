@@ -121,11 +121,25 @@ body {
   background: var(--surface);
 }
 .fm-tabs--sunken { background: var(--sunken); }
+
+/* Fondu au bord d'une zone qui défile de côté (onglets, tableaux) : n'apparaît que s'il reste du contenu à voir. */
+@property --fm-fade-start { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@property --fm-fade-end { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@keyframes fm-edge-fade { from { --fm-fade-start: 0px; --fm-fade-end: 40px; } 1% { --fm-fade-start: 24px; } 99% { --fm-fade-end: 40px; } to { --fm-fade-start: 24px; --fm-fade-end: 0px; } }
+@supports (animation-timeline: scroll()) {
+  .fm-tabs, .fm-table__scroll {
+    mask-image: linear-gradient(to right, transparent, #000 var(--fm-fade-start), #000 calc(100% - var(--fm-fade-end)), transparent);
+    animation: fm-edge-fade linear both;
+    animation-timeline: scroll(self inline);
+  }
+  .fm-table--scroll .fm-table__scroll { animation-name: fm-edge-fade-end; }
+}
+@keyframes fm-edge-fade-end { from { --fm-fade-end: 40px; } 99% { --fm-fade-end: 40px; } to { --fm-fade-end: 0px; } }
 .fm-tabs { max-width: 100%; box-sizing: border-box; overflow-x: auto; scrollbar-width: none; }
 .fm-tabs::-webkit-scrollbar { display: none; }
 .fm-tab {
   height: var(--control-md);
-  padding: 0 var(--space-5);
+  padding: 0 var(--space-4);
   border: 0;
   border-radius: var(--radius-full);
   font: inherit;
@@ -300,28 +314,40 @@ body {
 
 /* Table */
 .fm-table { container-type: inline-size; display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
-.fm-table__scroll { border: 1px solid var(--line); border-radius: var(--radius-lg); overflow: auto; background: var(--surface); }
+.fm-table { --fm-table-bg: var(--ground); }
+/* Sans carte autour : le tableau pose sur le fond, filets entre les lignes, fondu au bord quand il défile. */
+.fm-table__scroll { overflow: auto; overscroll-behavior-x: contain; border-bottom: 1px solid var(--line); }
+.fm-table.is-empty .fm-table__scroll { border-bottom: 0; }
 .fm-table table { width: 100%; border-collapse: collapse; font-size: 15px; line-height: 22px; }
 .fm-table th {
-  height: 48px;
-  padding: 0 var(--space-4);
+  height: 40px;
+  padding: 0 var(--space-3);
   text-align: left;
-  font-size: 14px;
-  line-height: 20px;
+  vertical-align: bottom;
+  padding-bottom: var(--space-2);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 18px;
   font-weight: 500;
   white-space: nowrap;
   color: var(--ink-muted);
-  background: var(--sunken);
+  border-bottom: 1px solid color-mix(in srgb, var(--line-strong) 45%, var(--line));
+  background: var(--fm-table-bg);
 }
+.fm-table th:first-child, .fm-table td:first-child { padding-left: 0; }
+.fm-table th:last-child, .fm-table td:last-child { padding-right: 0; }
 .fm-table th[aria-sort] { color: var(--ink); }
-.fm-table td { height: 56px; padding: 0 var(--space-4); border-top: 1px solid var(--line); white-space: nowrap; }
-.fm-table--compact th { height: 40px; }
-.fm-table--compact td { height: 44px; }
-.fm-table .is-right { text-align: right; }
-.fm-table .is-mono { font-family: var(--font-mono); font-size: 13px; line-height: 20px; }
+.fm-table td { height: 52px; padding: var(--space-2) var(--space-3); border-top: 1px solid var(--line); vertical-align: middle; overflow-wrap: break-word; }
+.fm-table tbody tr:first-child td { border-top: 0; }
+.fm-table--compact td { height: 44px; padding-block: 6px; }
+.fm-table .is-right { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.fm-table .is-mono { font-family: var(--font-mono); font-size: 13px; line-height: 20px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.fm-table th.is-mono { font-family: var(--font-sans); }
+.fm-table td.is-primary { min-width: 9rem; }
+.fm-table td .fm-badge, .fm-table td .fm-btn { white-space: nowrap; }
 .fm-table__check { width: 20px; padding-right: 0; }
 .fm-table__check .fm-check { display: flex; }
-.fm-table th.fm-table__actions, .fm-table td.fm-table__actions { width: 1%; padding: 0 var(--space-2) 0 0; text-align: right; }
+.fm-table th.fm-table__actions, .fm-table td.fm-table__actions { width: 1%; padding-right: 0; text-align: right; white-space: nowrap; }
 .fm-table tbody tr { transition: background-color var(--fm-fast) var(--fm-ease); }
 .fm-table tbody tr:hover, .fm-table tbody tr.is-selected { background: var(--sunken); }
 .fm-table tbody tr.fm-table__emptyrow:hover { background: transparent; }
@@ -364,15 +390,16 @@ body {
 .fm-table--scroll table { min-width: 640px; }
 .fm-table--scroll.is-empty table { min-width: 0; }
 .fm-table--scroll th.is-primary, .fm-table--scroll td.is-primary { position: sticky; left: 0; z-index: 1; }
-.fm-table--scroll td.is-primary { background: var(--surface); box-shadow: 1px 0 0 var(--line); }
-.fm-table--scroll th.is-primary { box-shadow: 1px 0 0 var(--line); }
+.fm-table--scroll td.is-primary { background: var(--fm-table-bg); box-shadow: 1px 0 0 var(--line); }
+.fm-table--scroll th.is-primary { z-index: 3; box-shadow: 1px 0 0 var(--line); }
 .fm-table--scroll tbody tr:hover td.is-primary, .fm-table--scroll tbody tr.is-selected td.is-primary { background: var(--sunken); }
 
 /* Table, mode empilé : sous 600 px de large, chaque ligne devient une fiche */
 @container (max-width: 600px) {
   .fm-table--stack thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .fm-table--stack table, .fm-table--stack tbody { display: block; }
-  .fm-table--stack tbody tr { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; padding: var(--space-4); border-top: 1px solid var(--line); }
+  .fm-table--stack tbody tr { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; padding: var(--space-3) 0; border-top: 1px solid var(--line); }
+  .fm-table--stack .fm-table__scroll { border-top: 1px solid color-mix(in srgb, var(--line-strong) 45%, var(--line)); }
   .fm-table--stack tbody tr:first-child { border-top: 0; }
   .fm-table--stack td {
     display: flex;
@@ -886,7 +913,7 @@ body {
 
 /* DataList */
 .fm-datalist { margin: 0; }
-.fm-datalist__row { display: grid; grid-template-columns: minmax(120px, 40%) 1fr; gap: var(--space-4); padding: var(--space-3) 0; border-top: 1px solid var(--line); }
+.fm-datalist__row { display: grid; grid-template-columns: minmax(120px, min(40%, 240px)) 1fr; gap: var(--space-4); padding: var(--space-3) 0; border-top: 1px solid var(--line); }
 .fm-datalist__row:first-child { border-top: 0; padding-top: 0; }
 .fm-datalist__row:last-child { padding-bottom: 0; }
 .fm-datalist dt { font-size: 14px; line-height: 22px; color: var(--ink-muted); }

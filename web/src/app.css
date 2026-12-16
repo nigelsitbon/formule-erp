@@ -21,7 +21,9 @@
 /* Pages de l'application */
 .app-page { display: flex; flex-direction: column; gap: var(--space-6); min-width: 0; }
 .app-back { display: flex; justify-content: flex-start; margin: 0 0 calc(var(--space-4) * -1) calc(var(--space-3) * -1); }
-.app-toolbar { display: flex; gap: var(--space-3); align-items: center; max-width: 420px; }
+.app-toolbar { display: flex; gap: var(--space-3) var(--space-5); align-items: center; flex-wrap: wrap; }
+.app-toolbar > .fm-field, .app-toolbar > .fm-input { flex: 0 1 340px; min-width: 220px; }
+.app-toolbar .fm-check { white-space: nowrap; }
 .app-narrow { max-width: 760px; }
 .app-wrap { flex-wrap: wrap; }
 .app-section { display: flex; flex-direction: column; gap: var(--space-3); padding-top: var(--space-4); border-top: 1px solid var(--line); }
@@ -41,11 +43,16 @@
 .app-formgrid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-4); align-items: end; }
 .app-nowrap { flex-wrap: nowrap; align-items: end; }
 .app-nowrap > :first-child { flex: 1; min-width: 0; }
-.app-entry { border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); overflow: hidden; }
-.app-entry__head, .app-entry__row { display: grid; grid-template-columns: 150px minmax(0, 1fr) 70px 90px 90px 80px 60px 110px 36px; gap: var(--space-3); align-items: center; padding: 0 var(--space-4); }
-.app-entry__head { min-height: 40px; color: var(--ink-muted); font-size: 13px; border-bottom: 1px solid var(--line); background: var(--sunken); }
+/* Même allure que les tableaux : pas de carte, filets ; défile de côté quand l'écran est étroit. */
+.app-entry { border-bottom: 1px solid var(--line); overflow-x: auto; overscroll-behavior-x: contain; }
+.app-entry__head, .app-entry__row { min-width: 960px; }
+.app-entry__head, .app-entry__row { display: grid; grid-template-columns: 150px minmax(160px, 1fr) 70px 90px 90px 80px 60px 110px 36px; gap: var(--space-3); align-items: center; padding: 0 var(--space-4); }
+.app-entry__head { min-height: 40px; color: var(--ink-muted); font-size: 13px; font-weight: 500; border-bottom: 1px solid color-mix(in srgb, var(--line-strong) 45%, var(--line)); padding-inline: 0; }
+.app-entry__row { padding-inline: 0; }
+.app-entry__head > *, .app-entry__row > * { min-width: 0; }
 .app-entry__row { min-height: 44px; border-bottom: 1px solid var(--line); }
 .app-entry__row:last-child { border-bottom: 0; }
+.app-entry .app-mono, .app-entry .is-right { font-variant-numeric: tabular-nums; }
 .app-entry .is-right { text-align: right; }
 .app-cell { width: 100%; box-sizing: border-box; height: 32px; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; font: inherit; color: var(--ink); padding: 0 var(--space-2); }
 .app-cell:hover { border-color: var(--line); }
@@ -55,11 +62,14 @@
 .app-iconbtn { border: 0; background: none; color: var(--ink-muted); font-size: 18px; cursor: pointer; width: 28px; height: 28px; border-radius: 6px; }
 .app-iconbtn:hover { background: var(--line); color: var(--ink); }
 .app-totals { display: flex; justify-content: flex-end; }
-.app-totals .fm-datalist { min-width: 320px; }
+.app-totals .fm-datalist { min-width: 300px; }
+.app-totals .fm-datalist__row { grid-template-columns: 1fr auto; padding-block: var(--space-2); }
+.app-totals dd { text-align: right; font-variant-numeric: tabular-nums; }
+.app-totals .fm-datalist__row:last-child dt, .app-totals .fm-datalist__row:last-child dd { color: var(--ink); font-weight: 600; }
 
 /* Nomenclature : saisie des composants avec fournisseur et prix du palier */
-.app-entry--bom .app-entry__head, .app-entry--bom .app-entry__row { grid-template-columns: 180px minmax(0, 1fr) 80px 70px 70px 210px 100px 100px 36px; }
-.app-entry--bom.is-noprice .app-entry__head, .app-entry--bom.is-noprice .app-entry__row { grid-template-columns: 180px minmax(0, 1fr) 80px 70px 70px 36px; }
+.app-entry--bom .app-entry__head, .app-entry--bom .app-entry__row { grid-template-columns: 140px minmax(160px, 1fr) 88px 64px 56px 170px 96px 96px 32px; min-width: 1000px; }
+.app-entry--bom.is-noprice .app-entry__head, .app-entry--bom.is-noprice .app-entry__row { grid-template-columns: 140px minmax(160px, 1fr) 88px 64px 56px 32px; min-width: 640px; }
 .app-entry--bom .app-entry__row { min-height: 56px; }
 select.app-cell { appearance: auto; }
 .app-formgrid--3 { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; }
@@ -126,3 +136,15 @@ select.app-cell { appearance: auto; }
 .app-chip { border: 1px solid var(--line); background: transparent; border-radius: 999px; padding: 4px 12px; font: inherit; font-size: .9rem; cursor: pointer; color: inherit; }
 .app-chip[aria-pressed="true"] { background: var(--ink); color: var(--on-ink); border-color: transparent; }
 .app-chip:disabled { cursor: default; opacity: .6; }
+
+/* Écrans étroits : les grilles de champs passent sur une colonne. */
+@container fm-app (max-width: 720px) {
+  .app-formgrid, .app-formgrid--2, .app-formgrid--3 { grid-template-columns: minmax(0, 1fr); }
+  .app-span2 { grid-column: auto; }
+  .app-totals .fm-datalist { min-width: 0; width: 100%; }
+  .app-toolbar > .fm-field, .app-toolbar > .fm-input { flex-basis: 100%; }
+}
+/* Fondu au bord de la saisie quand il reste des colonnes à droite. */
+@supports (animation-timeline: scroll()) {
+  .app-entry { mask-image: linear-gradient(to right, #000 calc(100% - var(--fm-fade-end)), transparent); animation: fm-edge-fade-end linear both; animation-timeline: scroll(self inline); }
+}
