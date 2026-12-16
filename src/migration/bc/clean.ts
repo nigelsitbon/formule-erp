@@ -185,11 +185,16 @@ export function clean(raw: RawDataset): CleanDataset {
   }
 
   // ------------------------------------------------------------ Nomenclatures déduites des OF
+  // Avec le classeur des nomenclatures BC, la déduction des OF ne sert plus qu'à retrouver la façon (frais de fabrication) :
+  // ses anomalies et ses écarts sont alors ignorés.
   const boms: CleanBom[] = [];
+  const ofBoms: CleanBom[] = raw.bcBoms ? [] : boms;
+  const ofIssue: typeof issue = raw.bcBoms ? () => 0 : issue;
+  const ofExcluded: Excluded[] = raw.bcBoms ? [] : excluded;
   const byOutput = new Map<string, RawOfLine[]>();
   for (const l of raw.ofLines) byOutput.set(l.outputItem, [...(byOutput.get(l.outputItem) ?? []), l]);
   for (const [product, rawLines] of [...byOutput].sort(([a], [b]) => a.localeCompare(b))) {
-    if (!byCode.has(product)) { excluded.push({ entity: 'nomenclature', ref: product, reason: 'Article produit absent de la reprise' }); continue; }
+    if (!byCode.has(product)) { ofExcluded.push({ entity: 'nomenclature', ref: product, reason: 'Article produit absent de la reprise' }); continue; }
     // Rangs renumérotés : l'OF le plus récent disponible devient le rang 1, même si l'extraction n'a gardé qu'un OF plus ancien.
     const ranks = [...new Set(rawLines.map((l) => l.rank))].sort((a, b) => a - b);
     const lines = rawLines.map((l) => ({ ...l, rank: ranks.indexOf(l.rank) + 1 }));
@@ -208,17 +213,17 @@ export function clean(raw: RawDataset): CleanDataset {
     let processingCost = 0;
     for (const [component, pu] of [...p1].sort(([a], [b]) => a.localeCompare(b))) {
       const c = byCode.get(component);
-      if (!c) { missing = true; issue('nomenclature', product, 'component_missing', 'error', `Composant ${component} consommé par l'OF ${first.of} mais absent des articles.`); continue; }
+      if (!c) { missing = true; ofIssue('nomenclature', product, 'component_missing', 'error', `Composant ${component} consommé par l'OF ${first.of} mais absent des articles.`); continue; }
       if (!(pu > 0)) continue;
       // Un service consommé par l'OF (frais de fabrication) n'est pas un composant : c'est la façon, en euros par produit.
       if (c.kind === 'service') { processingCost += pu * (c.unitCost ?? 0); continue; }
-      out.push(bomLine(component, pu, c.unit, product, issue));
+      out.push(bomLine(component, pu, c.unit, product, ofIssue));
     }
     // Les services ne comptent pas dans la comparaison des deux OF.
     for (const k of [...p2.keys()]) if (byCode.get(k)?.kind === 'service') p2.delete(k);
     for (const k of [...p1.keys()]) if (byCode.get(k)?.kind === 'service') p1.delete(k);
     if (!out.length || missing) {
-      excluded.push({ entity: 'nomenclature', ref: product, reason: missing ? 'Composant introuvable' : 'Aucune consommation exploitable' });
+      ofExcluded.push({ entity: 'nomenclature', ref: product, reason: missing ? 'Composant introuvable' : 'Aucune consommation exploitable' });
       continue;
     }
     let confidence: CleanBom['confidence'] = 'probable';
@@ -233,10 +238,62 @@ export function clean(raw: RawDataset): CleanDataset {
       }
       confidence = diffs.length ? 'to_check' : 'sure';
       compared = diffs.length ? `, différente de l'OF ${prev.of}` : `, confirmée par l'OF ${prev.of}`;
-      if (diffs.length) issue('nomenclature', product, 'bom_unstable', 'warning', `Les deux derniers OF diffèrent : ${diffs.slice(0, 4).join(' ; ')}${diffs.length > 4 ? '…' : ''}.`);
+      if (diffs.length) ofIssue('nomenclature', product, 'bom_unstable', 'warning', `Les deux derniers OF diffèrent : ${diffs.slice(0, 4).join(' ; ')}${diffs.length > 4 ? '…' : ''}.`);
     }
-    boms.push({ product, lines: out, confidence, processingCost: round(processingCost, 4),
+    ofBoms.push({ product, lines: out, confidence, processingCost: round(processingCost, 4),
       source: `Déduite de l'OF ${first.of} du ${frDate(first.postedOn)} (${fr(first.outputQty)} produits)${compared}` });
+  }
+
+
+  // ------------------------------------------------------------ Nomenclatures réelles de BC (classeur Excel)
+  if (raw.bcBoms) {
+    const facon = new Map(ofBoms.map((b) => [b.product, b.processingCost]));
+    const byBom = new Map<string, NonNullable<RawDataset['bcBoms']>['lines']>();
+    for (const l of raw.bcBoms.lines) byBom.set(l.bom, [...(byBom.get(l.bom) ?? []), l]);
+    const used = new Set<string>();
+    const seen = new Set<string>();
+    for (const link of [...raw.bcBoms.links].sort((x, y) => x.item.localeCompare(y.item))) {
+      const product = link.item;
+      if (seen.has(product)) continue;
+      seen.add(product);
+      const bomLines = byBom.get(link.bom);
+      if (!bomLines) { excluded.push({ entity: 'nomenclature', ref: product, reason: `Nomenclature ${link.bom} absente du classeur` }); continue; }
+      used.add(link.bom);
+      if (!byCode.has(product)) { excluded.push({ entity: 'nomenclature', ref: product, reason: `Article produit absent de la reprise (nomenclature ${link.bom})` }); continue; }
+      const out: CleanBomLine[] = [];
+      let missing = false;
+      let doubtful = false;
+      let processingCost = 0;
+      for (const l of [...bomLines].sort((x, y) => x.line - y.line)) {
+        const c = byCode.get(l.component);
+        if (!c) { missing = true; issue('nomenclature', product, 'component_missing', 'error', `Composant ${l.component} de la nomenclature ${link.bom} absent des articles.`); continue; }
+        if (!(l.qtyPer > 0)) { issue('nomenclature', product, 'zero_quantity', 'info', `${l.component} : quantité nulle dans la nomenclature ${link.bom}, ligne ignorée.`); continue; }
+        if (c.kind === 'service') { processingCost += l.qtyPer * (c.unitCost ?? 0); continue; }
+        const from = UOM[l.unit.trim().toUpperCase()] ?? (l.unit.trim() ? null : c.unit);
+        const factor = from ? unitFactor(from, c.unit) : null;
+        if (factor === null) {
+          doubtful = true;
+          issue('nomenclature', product, 'unit_mismatch', 'warning',
+            `${l.component} : ${fr(l.qtyPer)} ${l.unit || '?'} dans BC mais l'article se gère en ${c.unit}, quantité reprise telle quelle.`);
+        }
+        out.push({ component: l.component, qty: Number((l.qtyPer * (factor ?? 1)).toPrecision(6)), unit: c.unit, scrapPct: round(l.scrapPct, 2) });
+      }
+      if (!out.length || missing) {
+        excluded.push({ entity: 'nomenclature', ref: product, reason: missing ? 'Composant introuvable' : 'Nomenclature vide' });
+        continue;
+      }
+      const shared = raw.bcBoms.links.filter((x) => x.bom === link.bom).length;
+      boms.push({ product, lines: out, confidence: doubtful ? 'to_check' : 'sure',
+        processingCost: round(processingCost || (facon.get(product) ?? 0), 4),
+        source: `Nomenclature BC ${link.bom}${shared > 1 ? ` (partagée par ${shared} articles)` : ''}` });
+    }
+    for (const bom of [...byBom.keys()].sort()) {
+      if (!used.has(bom)) excluded.push({ entity: 'nomenclature', ref: bom, reason: 'Nomenclature BC rattachée à aucun article' });
+    }
+    // Un article fabriqué d'après ses OF mais sans nomenclature dans BC : signalé, non repris.
+    for (const b of ofBoms) {
+      if (!seen.has(b.product)) issue('nomenclature', b.product, 'no_bc_bom', 'info', "Fabriqué d'après ses OF mais sans nomenclature dans BC : à créer si l'article est toujours fabriqué.");
+    }
   }
 
   // Une nomenclature qui se contient elle-même (A consomme B qui consomme A) bloquerait le calcul du coût : écartée.
@@ -362,6 +419,14 @@ export function clean(raw: RawDataset): CleanDataset {
   }
 
   return { categories, items, stock, boms, parties: [...parties.values()], locations, excluded, issues };
+}
+
+/** Facteur pour passer d'une unité de ligne de nomenclature à l'unité de stock du composant, null si incompatibles. */
+function unitFactor(from: CleanItem['unit'], to: CleanItem['unit']): number | null {
+  if (from === to) return 1;
+  const scale: Partial<Record<CleanItem['unit'], [string, number]>> = { g: ['mass', 0.001], kg: ['mass', 1], ml: ['vol', 0.001], l: ['vol', 1] };
+  const a = scale[from]; const b = scale[to];
+  return a && b && a[0] === b[0] ? a[1] / b[1] : null;
 }
 
 function round(n: number, digits: number) { const f = 10 ** digits; return Math.round(n * f) / f; }

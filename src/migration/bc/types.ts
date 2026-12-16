@@ -51,8 +51,15 @@ export interface RawOpenEntry {
   lotDate: string | null;       // « Date premier lot » BC
 }
 
+/** Nomenclatures de production BC (classeur Excel) : lignes par n° de nomenclature et lien article → nomenclature. */
+export interface RawBcBoms {
+  lines: { bom: string; line: number; component: string; qtyPer: number; unit: string; scrapPct: number }[];
+  links: { item: string; bom: string }[];
+}
+
 export interface RawDataset {
   extractedAt: string;          // date de l'extraction, base du calcul d'archivage
+  bcBoms?: RawBcBoms;           // nomenclatures BC réelles ; sans elles, les nomenclatures sont déduites des OF
   openEntries?: RawOpenEntry[]; // export Excel des écritures ouvertes ; sans lui, le stock va sur un emplacement d'attente
   items: RawItem[];
   ofLines: RawOfLine[];

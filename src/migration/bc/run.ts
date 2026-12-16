@@ -5,7 +5,7 @@ import { clean } from './clean.js';
 import { loadClean, type RunReport } from './load.js';
 import { markdownReport, workbook } from './report.js';
 import { readBcMirror } from './source.js';
-import type { RawDataset, RawOpenEntry } from './types.js';
+import type { RawBcBoms, RawDataset, RawOpenEntry } from './types.js';
 
 export const REPRISE_BRAND = { slug: 'lsds-reprise', name: 'LSDS (reprise BC)' };
 
@@ -39,6 +39,8 @@ export async function runReprise(opts: {
   url?: string; raw?: RawDataset; slug: string; owner: string; create?: string; mode: 'dry_run' | 'load'; recode?: boolean; asOf?: string;
   /** Écritures article ouvertes (export Excel BC) : ventilent le stock par dépôt et par lot. */
   openEntries?: RawOpenEntry[];
+  /** Nomenclatures de production BC (classeur Excel) : remplacent celles déduites des OF. */
+  bcBoms?: RawBcBoms;
 }): Promise<RepriseResult> {
   let raw = opts.raw;
   if (!raw) {
@@ -47,12 +49,14 @@ export async function runReprise(opts: {
   }
   if (opts.asOf) raw.extractedAt = opts.asOf;
   if (opts.openEntries) raw.openEntries = opts.openEntries;
+  if (opts.bcBoms) raw.bcBoms = opts.bcBoms;
   const data = clean(raw);
   const target = await brandFor(opts.slug, opts.owner, opts.create);
   const run = await withContext(target, (db) => loadClean(db, raw!, data, { mode: opts.mode, recode: !!opts.recode }));
   return {
     run, markdown: markdownReport(raw, data, run), xlsx: workbook(data), brandCreated: target.created,
     extracted: { articles: raw.items.length, lignes_of: raw.ofLines.length, clients: raw.customers.length,
-      fournisseurs: raw.vendors.length, emplacements: raw.locations.length },
+      fournisseurs: raw.vendors.length, emplacements: raw.locations.length,
+      ...(raw.bcBoms ? { lignes_nomenclature_bc: raw.bcBoms.lines.length } : {}) },
   };
 }

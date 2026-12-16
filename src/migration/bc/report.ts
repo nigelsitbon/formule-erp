@@ -39,9 +39,11 @@ export function markdownReport(raw: RawDataset, data: CleanDataset, run: RunRepo
     '|---|---:|---:|---:|',
     ...byKind.map(([k, v]) => `| ${KIND_FR[k] ?? k} | ${n(v.all)} | ${n(v.active)} | ${n(v.all - v.active)} |`),
     '',
-    `## Nomenclatures déduites des OF`,
+    raw.bcBoms ? '## Nomenclatures BC (classeur déposé)' : '## Nomenclatures déduites des OF',
     '',
-    `${n(data.boms.length)} nomenclatures, ${n(data.boms.reduce((s, b) => s + b.lines.length, 0))} lignes : ${n(conf('sure'))} sûres, ${n(conf('probable'))} probables, ${n(conf('to_check'))} à vérifier.`,
+    raw.bcBoms
+      ? `${n(data.boms.length)} nomenclatures, ${n(data.boms.reduce((s, b) => s + b.lines.length, 0))} lignes : ${n(conf('sure'))} reprises telles quelles, ${n(conf('to_check'))} à vérifier (unités), ${n(data.excluded.filter((e) => e.entity === 'nomenclature').length)} écartées.`
+      : `${n(data.boms.length)} nomenclatures, ${n(data.boms.reduce((s, b) => s + b.lines.length, 0))} lignes : ${n(conf('sure'))} sûres, ${n(conf('probable'))} probables, ${n(conf('to_check'))} à vérifier.`,
     '',
     '## Tiers et emplacements',
     '',
@@ -72,7 +74,7 @@ export function workbook(data: CleanDataset): Buffer {
       ...data.items.map((i) => [i.legacyRef, i.name, KIND_FR[i.kind], i.category, i.range, i.unit, i.volume, i.volumeUnit, i.ean, i.printedEan,
         i.flags.join(', '), yes(i.lotTracked), i.stock, yes(i.archived), i.archiveReason])],
     'Nomenclatures': [['Produit', 'Composant', 'Quantité par produit', 'Unité', 'Perte %', 'Façon €/produit', 'Confiance', 'Origine'],
-      ...data.boms.flatMap((b) => b.lines.map((l) => [b.product, l.component, l.qty, l.unit, l.scrapPct, b.processingCost || null, CONF_FR[b.confidence], b.source]))],
+      ...data.boms.flatMap((b) => b.lines.map((l) => [b.product, l.component, l.qty, l.unit, l.scrapPct, b.processingCost || null, b.source.startsWith('Nomenclature BC') ? (b.confidence === 'sure' ? 'Reprise de BC' : 'À vérifier (unités)') : CONF_FR[b.confidence], b.source]))],
     'Tiers': [['Code', 'Nom', 'Rôles', 'Canal', 'Pays', 'E-mail', 'Archivé', 'Raison'],
       ...data.parties.map((p) => [p.code, p.name, p.roles.join(', '), p.channel, p.country, p.email, yes(p.archived), p.archiveReason])],
     'Emplacements': [['Code', 'Nom', 'Type', 'Partenaire', 'Archivé', 'Raison'],

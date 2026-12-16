@@ -117,4 +117,29 @@ describe('reprise BC depuis l’écran', () => {
     await c.end();
     expect(lot).toEqual({ e: '2026-12-31', p: '2025-12-09' });
   });
+  it('reprend les nomenclatures du classeur BC à la place de celles des OF', async () => {
+    const xlsx = makeXlsx({
+      'Articles ↔ nomenclature': [['N° article', 'Désignation article', 'N° nomenclature'], ['AR1', 'COFFRET', 'NP1']],
+      'Lignes nomenclature': [
+        ['N° nomenclature', 'N° ligne', 'Type', 'N° composant', 'Unité', 'Quantité par', '% perte'],
+        ['NP1', 10000, 'Article', 'AR2', 'UNITE', 2, 0],
+        ['NP1', 20000, 'Commentaire', '', '', 0, 0],
+        ['NP2', 10000, 'Article', 'AR1', 'UNITE', 1, 0],
+      ],
+    });
+    const up = (body: Buffer) => app.inject({ method: 'POST', url: '/reprise-bc/boms?name=nom.xlsx', payload: body,
+      headers: { authorization: `Bearer ${admin}`, 'content-type': 'application/octet-stream' } });
+    expect((await up(makeXlsx({ Feuille: [['A', 'B'], [1, 2]] }))).statusCode).toBe(400);
+    const res = await up(xlsx);
+    expect(res.statusCode).toBe(200);
+    expect(res.json().boms).toMatchObject({ name: 'nom.xlsx', boms: 2, lines: 2, links: 1, orphans: 1, skipped: 1 });
+    expect((await call('POST', '/reprise-bc/run', admin, { mode: 'dry_run' })).statusCode).toBe(202);
+    await waitReprise();
+    const job = (await call('GET', '/reprise-bc', admin)).json().job;
+    expect(job).toMatchObject({ allOk: true, withBoms: true, bomsChanged: false });
+    expect(job.extracted.lignes_nomenclature_bc).toBe(2);
+    // Fichier retiré après l'essai : le chargement est refusé.
+    expect((await app.inject({ method: 'DELETE', url: '/reprise-bc/boms', headers: { authorization: `Bearer ${admin}` } })).statusCode).toBe(200);
+    expect((await call('POST', '/reprise-bc/run', admin, { mode: 'load' })).statusCode).toBe(409);
+  });
 });
