@@ -3,6 +3,7 @@ import pg from 'pg';
 import { buildApp } from '../src/app.js';
 import { migrate } from '../src/db/migrate.js';
 import { closePool, getPool } from '../src/db/pool.js';
+import { makeXlsx } from '../src/import/xlsx-write.js';
 import { resetRepriseJob, waitReprise } from '../src/routes/reprise.js';
 
 // Paramètres > Reprise BC : lancée depuis l'écran, réservée aux comptes autorisés, essai à blanc obligatoire avant chargement.
@@ -74,7 +75,46 @@ describe('reprise BC depuis l’écran', () => {
     const me = (await call('GET', '/me', admin)).json();
     expect(me.brands.map((b: { slug: string }) => b.slug)).toContain('lsds-reprise');
     const sw = await call('POST', '/switch-brand', admin, { brandSlug: 'lsds-reprise' });
-    const products = (await call('GET', '/products', sw.json().token)).json();
+    admin = sw.json().token; // changer de marque remplace la session
+    const products = (await call('GET', '/products', admin)).json();
     expect(products.map((p: { sku: string }) => p.sku).sort()).toEqual(['AR1', 'AR2']);
+  });
+
+  it('ventile le stock par dépôt et par lot avec l\'export des écritures ouvertes', async () => {
+    // AR1 : 3 en stock dans BC, 2 au lot L1 chez Le Roy + 1 dans un emplacement inconnu (va en attente).
+    // AR2 : 7 dans BC mais les écritures en comptent 9 : on ne devine pas, tout reste en attente.
+    const xlsx = makeXlsx({ 'Écritures comptables article': [
+      ['N° article', 'N° lot', 'Code magasin', 'Quantité restante', 'Ouvert', "Date d'expiration", 'Date premier lot'],
+      ['AR1', 'L1', '1LEROY', 2, true, 46387, 46000],
+      ['AR1', '', 'XX', 1, true, null, null],
+      ['AR1', 'L0', '1LEROY', 0, true, null, null],
+      ['AR2', '', '1LEROY', 9, true, null, null],
+    ] });
+    const up = (body: Buffer) => app.inject({ method: 'POST', url: '/reprise-bc/open-entries?name=ve.xlsx', payload: body,
+      headers: { authorization: `Bearer ${admin}`, 'content-type': 'application/octet-stream' } });
+    expect((await up(Buffer.from('pas un excel'))).statusCode).toBe(400);
+    const res = await up(xlsx);
+    expect(res.statusCode).toBe(200);
+    expect(res.json().file).toMatchObject({ name: 've.xlsx', lines: 3, skipped: 1, items: 2, withLot: 1, hasExpiry: true });
+
+    // Le fichier a changé depuis le dernier essai : chargement refusé tant qu'un nouvel essai n'est pas fait.
+    expect((await call('POST', '/reprise-bc/run', admin, { mode: 'load' })).statusCode).toBe(409);
+    expect((await call('POST', '/reprise-bc/run', admin, { mode: 'dry_run' })).statusCode).toBe(202);
+    await waitReprise();
+    expect((await call('GET', '/reprise-bc', admin)).json().job).toMatchObject({ allOk: true, withFile: true, fileChanged: false });
+    expect((await call('POST', '/reprise-bc/run', admin, { mode: 'load' })).statusCode).toBe(202);
+    await waitReprise();
+    expect((await call('GET', '/reprise-bc', admin)).json().job).toMatchObject({ mode: 'load', allOk: true });
+
+    const stock = (await call('GET', '/stock', admin)).json().map((r: { sku: string; location: string; lot: string | null; qty: string }) =>
+      [r.sku, r.location, r.lot, Number(r.qty)]);
+    expect(stock).toEqual([['AR1', '1LEROY', 'L1', 2], ['AR1', 'BC-REPRISE', null, 1], ['AR2', 'BC-REPRISE', null, 7]]);
+    const c = new pg.Client({ connectionString: url });
+    await c.connect();
+    const brand = (await call('GET', '/me', admin)).json().brand.id;
+    await c.query(`SELECT set_config('app.brand_id', $1, false)`, [brand]);
+    const lot = (await c.query(`SELECT to_char(expires_on, 'YYYY-MM-DD') AS e, to_char(produced_on, 'YYYY-MM-DD') AS p FROM lots WHERE code = 'L1'`)).rows[0];
+    await c.end();
+    expect(lot).toEqual({ e: '2026-12-31', p: '2025-12-09' });
   });
 });

@@ -41,8 +41,19 @@ export interface RawCustomer {
   revenue24m: number;
 }
 
+/** Une écriture article encore ouverte (page BC « Écritures article », filtre Ouvert = Oui) : où est le stock et de quel lot. */
+export interface RawOpenEntry {
+  item: string;
+  location: string;             // code magasin BC
+  lot: string | null;
+  qty: number;                  // quantité restante
+  expires: string | null;       // date d'expiration ISO, si la colonne est exportée
+  lotDate: string | null;       // « Date premier lot » BC
+}
+
 export interface RawDataset {
   extractedAt: string;          // date de l'extraction, base du calcul d'archivage
+  openEntries?: RawOpenEntry[]; // export Excel des écritures ouvertes ; sans lui, le stock va sur un emplacement d'attente
   items: RawItem[];
   ofLines: RawOfLine[];
   locations: RawLocation[];
@@ -106,9 +117,13 @@ export interface CleanLocation {
 
 export interface Excluded { entity: Issue['entity']; ref: string; reason: string }
 
+/** Stock d'un article dans un emplacement, pour un lot (ou sans lot). */
+export interface CleanStockLine { item: string; location: string; lot: string | null; qty: number; expires: string | null; lotDate: string | null }
+
 export interface CleanDataset {
   categories: CleanCategory[];
   items: CleanItem[];
+  stock: CleanStockLine[];
   boms: CleanBom[];
   parties: CleanParty[];
   locations: CleanLocation[];

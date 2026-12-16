@@ -5,7 +5,7 @@ import { clean } from './clean.js';
 import { loadClean, type RunReport } from './load.js';
 import { markdownReport, workbook } from './report.js';
 import { readBcMirror } from './source.js';
-import type { RawDataset } from './types.js';
+import type { RawDataset, RawOpenEntry } from './types.js';
 
 export const REPRISE_BRAND = { slug: 'lsds-reprise', name: 'LSDS (reprise BC)' };
 
@@ -37,6 +37,8 @@ export interface RepriseResult { run: RunReport; markdown: string; xlsx: Buffer;
 
 export async function runReprise(opts: {
   url?: string; raw?: RawDataset; slug: string; owner: string; create?: string; mode: 'dry_run' | 'load'; recode?: boolean; asOf?: string;
+  /** Écritures article ouvertes (export Excel BC) : ventilent le stock par dépôt et par lot. */
+  openEntries?: RawOpenEntry[];
 }): Promise<RepriseResult> {
   let raw = opts.raw;
   if (!raw) {
@@ -44,6 +46,7 @@ export async function runReprise(opts: {
     raw = await readBcMirror(opts.url, { asOf: opts.asOf });
   }
   if (opts.asOf) raw.extractedAt = opts.asOf;
+  if (opts.openEntries) raw.openEntries = opts.openEntries;
   const data = clean(raw);
   const target = await brandFor(opts.slug, opts.owner, opts.create);
   const run = await withContext(target, (db) => loadClean(db, raw!, data, { mode: opts.mode, recode: !!opts.recode }));
