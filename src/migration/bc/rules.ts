@@ -5,6 +5,9 @@ import type { Kind, StockUnit } from './types.js';
 /** Au-delà de ce délai sans mouvement, un article, un client ou un fournisseur est archivé (réactivable). */
 export const ARCHIVE_AFTER_MONTHS = 24;
 
+/** Emplacement d'attente : le stock dont on ne connaît pas le dépôt (pas d'export des écritures ouvertes, ou écart). */
+export const STOCK_LOCATION = 'BC-REPRISE';
+
 // ---------------------------------------------------------------- Types d'articles
 // La catégorie BC dit presque toujours le type. L'ordre compte : la première règle qui correspond gagne.
 export const CATEGORY_KIND: { match: RegExp; kind: Kind; flags?: string[] }[] = [

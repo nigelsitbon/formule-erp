@@ -7,7 +7,8 @@ import { loadSettings, nextCode, type Kind as SettingsKind } from '../../brand-s
 import { upsertBom } from '../../routes/catalogue.js';
 import type { CleanDataset, RawDataset } from './types.js';
 
-export const STOCK_LOCATION = 'BC-REPRISE';
+import { STOCK_LOCATION } from './rules.js';
+export { STOCK_LOCATION };
 
 export interface Control { label: string; expected: number | string; actual: number | string; ok: boolean }
 export interface RunReport {
@@ -102,18 +103,46 @@ export async function loadClean(db: pg.PoolClient, raw: RawDataset, data: CleanD
     bump('locations');
   }
 
-  // ---------------------------------------------------------- Stock : ramené à la quantité BC, l'écart est tracé
-  // Le miroir ne dit pas où est le stock : il est posé dans un emplacement d'attente, à ventiler
-  // dès que la page BC « Écritures article » (dépôt et lot) sera publiée.
-  const stockLoc = (await db.query<{ id: string }>('SELECT id FROM locations WHERE code = $1', [STOCK_LOCATION])).rows[0]!.id;
-  const current = new Map((await db.query<{ product_id: string; q: string }>(
-    'SELECT product_id, sum(qty) AS q FROM stock_movements WHERE location_id = $1 GROUP BY 1', [stockLoc])).rows.map((r) => [r.product_id, Number(r.q)]));
-  for (const i of data.items) {
-    const pid = productIds.get(i.legacyRef)!;
-    const delta = Math.round((i.stock - (current.get(pid) ?? 0)) * 10000) / 10000;
+  // ---------------------------------------------------------- Stock : chaque (article, emplacement, lot) ramené à la quantité BC
+  // Rejouable : on compare au stock déjà posé par les reprises précédentes et on n'écrit que l'écart.
+  // Ce qui n'est plus dans BC (lot épuisé, dépôt vidé) est ramené à 0.
+  const locIds = new Map((await db.query<{ id: string; code: string }>('SELECT id, code FROM locations')).rows.map((r) => [r.code, r.id]));
+  const lotIds = new Map<string, string>();
+  const lotFor = async (pid: string, l: CleanDataset['stock'][number]) => {
+    if (!l.lot) return null;
+    const key = `${pid}|${l.lot}`;
+    if (lotIds.has(key)) return lotIds.get(key)!;
+    const r = await db.query<{ id: string }>(
+      `INSERT INTO lots (brand_id, product_id, code, produced_on, expires_on) VALUES (app_brand(), $1, $2, $3, $4)
+       ON CONFLICT (brand_id, product_id, code) DO UPDATE SET expires_on = COALESCE(EXCLUDED.expires_on, lots.expires_on),
+         produced_on = COALESCE(lots.produced_on, EXCLUDED.produced_on)
+       RETURNING id`, [pid, l.lot, l.lotDate, l.expires]);
+    lotIds.set(key, r.rows[0]!.id);
+    return r.rows[0]!.id;
+  };
+  const target = new Map<string, { pid: string; loc: string; lot: string | null; qty: number }>();
+  for (const l of data.stock) {
+    const pid = productIds.get(l.item)!;
+    const loc = locIds.get(l.location)!;
+    const lot = await lotFor(pid, l);
+    const key = `${pid}|${loc}|${lot ?? ''}`;
+    const prev = target.get(key);
+    target.set(key, { pid, loc, lot, qty: Math.round(((prev?.qty ?? 0) + l.qty) * 10000) / 10000 });
+  }
+  const pids = [...new Set([...productIds.values()])];
+  const currentRows = (await db.query<{ product_id: string; location_id: string; lot_id: string | null; q: string }>(
+    `SELECT product_id, location_id, lot_id, sum(qty) AS q FROM stock_movements WHERE product_id = ANY($1)
+     GROUP BY 1, 2, 3 HAVING sum(qty) <> 0`, [pids])).rows;
+  for (const r of currentRows) {
+    const key = `${r.product_id}|${r.location_id}|${r.lot_id ?? ''}`;
+    if (!target.has(key)) target.set(key, { pid: r.product_id, loc: r.location_id, lot: r.lot_id, qty: 0 });
+  }
+  const current = new Map(currentRows.map((r) => [`${r.product_id}|${r.location_id}|${r.lot_id ?? ''}`, Number(r.q)]));
+  for (const [key, t] of target) {
+    const delta = Math.round((t.qty - (current.get(key) ?? 0)) * 10000) / 10000;
     if (delta === 0) continue;
-    await db.query(`INSERT INTO stock_movements (brand_id, product_id, location_id, qty, kind, reason, created_by)
-                    VALUES (app_brand(), $1, $2, $3, 'adjustment', 'Reprise BC', app_user())`, [pid, stockLoc, delta]);
+    await db.query(`INSERT INTO stock_movements (brand_id, product_id, location_id, lot_id, qty, kind, reason, created_by)
+                    VALUES (app_brand(), $1, $2, $3, $4, 'adjustment', 'Reprise BC', app_user())`, [t.pid, t.loc, t.lot, delta]);
     bump('stock_adjusted');
   }
 
@@ -150,8 +179,14 @@ export async function loadClean(db: pg.PoolClient, raw: RawDataset, data: CleanD
     const expected = round4(data.items.filter((i) => i.unit === unit).reduce((s, i) => s + i.stock, 0));
     check(`Stock total en ${unit} (BC, négatifs ramenés à 0)`, expected, round4(await one(
       `SELECT COALESCE(sum(m.qty), 0) AS n FROM stock_movements m JOIN products p ON p.id = m.product_id
-       WHERE m.location_id = $1 AND p.unit = $2 AND p.legacy_ref = ANY($3)`, [stockLoc, unit, legacy])));
+       WHERE p.unit = $1 AND p.legacy_ref = ANY($2)`, [unit, legacy])));
   }
+  check(`Stock BC = lignes par emplacement et lot`, round4(data.items.reduce((s, i) => s + i.stock, 0)),
+    round4(data.stock.reduce((s, l) => s + l.qty, 0)));
+  check('Lignes de stock en dépôt d\'attente (non réparties)', new Set(data.stock.filter((l) => l.location === STOCK_LOCATION).map((l) => `${l.item}|${l.lot ?? ''}`)).size,
+    await one(`SELECT count(*) AS n FROM (SELECT 1 FROM stock_movements m JOIN locations l ON l.id = m.location_id
+      JOIN products p ON p.id = m.product_id WHERE l.code = $1 AND p.legacy_ref = ANY($2)
+      GROUP BY m.product_id, m.lot_id HAVING sum(m.qty) <> 0) d`, [STOCK_LOCATION, legacy]));
   const outputs = new Set(raw.ofLines.map((l) => l.outputItem)).size;
   check('Articles fabriqués par OF = nomenclatures reprises + écartées', outputs, data.boms.length + excludedOf('nomenclature'));
   check('Nomenclatures actives issues de la reprise', data.boms.length, await one(

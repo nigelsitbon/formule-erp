@@ -19,12 +19,13 @@ Copie à sens unique BC → Formule, rejouable autant de fois que nécessaire ju
 | Services consommés par l'OF | `boms.processing_cost` | la façon, en € par produit |
 | Fournisseurs, clients | `parties` | même code et même nom = un tiers à 2 rôles ; même code, autre nom = client renommé `-C` |
 | Emplacements | `locations` | M- écartés, D*/DF- défectueux, V- dépôt-vente, Z- virtuels, 4*/5* façonniers, Axelis archivé |
-| Stock | mouvements « Reprise BC » | quantité totale BC posée sur l'emplacement `BC-REPRISE` (à ventiler par dépôt) |
+| Stock | mouvements « Reprise BC » par article, emplacement et lot | ventilé avec l'export « écritures article ouvertes » s'il est déposé ; sinon, ou pour ce qui ne colle pas, posé sur l'emplacement d'attente `BC-REPRISE` |
 
 ## Nettoyage appliqué
 
 - **Archivage** : bloqué dans BC, ou aucun mouvement depuis 24 mois sans stock. Un article dormant avec du stock reste actif et sort en anomalie.
 - **Stock** : les services et articles non stockés repartent à 0 ; un stock négatif repart à 0 avec une anomalie.
+- **Stock par dépôt et par lot** : le miroir BC n'a ni lot ni emplacement sur les écritures. On les prend dans l'export Excel BC « Écritures comptables article » filtré sur Ouvert = Oui, déposé sur l'écran Reprise BC (`POST /reprise-bc/open-entries`, gardé en mémoire du serveur, à redéposer après un redémarrage). Lecture : `src/migration/bc/open-entries.ts` (colonnes FR ou EN, dates Excel converties). Le stock total reste celui de BC : les lignes ouvertes sont regroupées par (emplacement, lot) ; un emplacement écarté va en attente (`stock_location_excluded`) ; si les lignes dépassent le stock BC, tout l'article va en attente (`stock_split_over`) ; s'il en manque, le reste va en attente (`stock_split_gap` / `stock_split_missing`). Les lots sont créés avec leur date de péremption (colonne « Date d'expiration », si elle est dans l'export) et leur date de premier lot. Le chargement pose seulement l'écart avec ce qui est déjà en base, et ramène à 0 ce qui n'est plus dans BC. Changer de fichier oblige à refaire un essai à blanc avant de charger.
 - **Nomenclatures** : quantité entière si elle est à moins de 10 % d'un entier, l'excédent devient la perte (%) ; vrac et matières gardent 4 chiffres significatifs. Confiance : *Sûre* (2 OF identiques à 5 % près), *Probable* (un seul OF), *À vérifier* (2 OF différents). Les boucles sont écartées.
 - **Tiers** : comptes de test et fiches vides archivés ; fournisseur sans écriture depuis 24 mois archivé ; e-mail : première adresse valide.
 - **Coût** : sans tarif fournisseur, le coût unitaire BC sert de repli dans le coût de revient, marqué « coût repris de BC » et d'une `*`.
@@ -56,7 +57,7 @@ Sortie : `rapport.md` (contrôles et anomalies) et `reprise.xlsx` (onglets Anoma
 
 ## Contrôles chiffrés (tous doivent être OK)
 
-Articles BC = articles repris ; archivés comme prévu ; stock total par unité identique ; articles fabriqués par OF = nomenclatures reprises + écartées ; lignes de nomenclature ; tiers BC = repris + fusionnés ; emplacements BC = repris + écartés ; aucun EAN en double entre produits actifs ; aucun produit vendu actif sans catégorie.
+Articles BC = articles repris ; archivés comme prévu ; stock total par unité identique (tous emplacements) ; stock BC = lignes par emplacement et lot ; lignes en attente comme prévu ; articles fabriqués par OF = nomenclatures reprises + écartées ; lignes de nomenclature ; tiers BC = repris + fusionnés ; emplacements BC = repris + écartés ; aucun EAN en double entre produits actifs ; aucun produit vendu actif sans catégorie.
 
 Chaque passage est tracé dans `import_runs` ; ses anomalies dans `data_issues` (celles du passage précédent sont marquées résolues).
 

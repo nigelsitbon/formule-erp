@@ -3,11 +3,11 @@
 // et les anomalies à traiter. Les règles elles-mêmes sont dans rules.ts.
 import {
   ARCHIVE_AFTER_MONTHS, ATTRIBUTE_FLAGS, BOM_MAX_SCRAP_PCT, BOM_STABLE_PCT, CATEGORY_KIND, CATEGORY_NAMES, CHANNELS,
-  FAMILY_NAMES, LOCATION_RULES, NAME_KIND, PARTY_HINTS, RANGE_NAMES, UOM, VOLUME_FACTOR,
+  FAMILY_NAMES, LOCATION_RULES, NAME_KIND, PARTY_HINTS, RANGE_NAMES, STOCK_LOCATION, UOM, VOLUME_FACTOR,
 } from './rules.js';
 import type {
-  CleanBom, CleanBomLine, CleanCategory, CleanDataset, CleanItem, CleanLocation, CleanParty, Excluded, Issue, Kind,
-  RawDataset, RawItem, RawOfLine,
+  CleanBom, CleanBomLine, CleanCategory, CleanDataset, CleanItem, CleanLocation, CleanParty, CleanStockLine, Excluded, Issue, Kind,
+  RawDataset, RawItem, RawOfLine, RawOpenEntry,
 } from './types.js';
 
 /** Majuscules sans accents ni ponctuation : pour comparer des libellés saisis à la main. */
@@ -317,7 +317,51 @@ export function clean(raw: RawDataset): CleanDataset {
       archived: !!rule.archive, archiveReason: rule.archive ?? null });
   }
 
-  return { categories, items, boms, parties: [...parties.values()], locations, excluded, issues };
+  // ------------------------------------------------------------ Stock par emplacement et par lot
+  // Avec l'export des écritures ouvertes, chaque article est ventilé par dépôt et par lot. Ce que l'export n'explique pas
+  // (écart avec le stock BC, dépôt écarté) va sur l'emplacement d'attente, avec une anomalie. Sans export : tout y va.
+  const stock: CleanStockLine[] = [];
+  const kept = new Set(locations.map((l) => l.code));
+  const entries = new Map<string, RawOpenEntry[]>();
+  for (const e of raw.openEntries ?? []) entries.set(e.item, [...(entries.get(e.item) ?? []), e]);
+  const known = new Set(items.map((i) => i.legacyRef));
+  for (const code of [...entries.keys()]) {
+    if (!known.has(code)) { issue('stock', code, 'stock_item_unknown', 'warning', `Écritures ouvertes pour un article absent de BC (${code}) : ignorées.`); entries.delete(code); }
+  }
+  for (const i of items) {
+    if (!(i.stock > 0)) continue;
+    const list = (entries.get(i.legacyRef) ?? []).filter((e) => e.qty > 0);
+    if (!raw.openEntries) { stock.push({ item: i.legacyRef, location: STOCK_LOCATION, lot: null, qty: i.stock, expires: null, lotDate: null }); continue; }
+    const byKey = new Map<string, CleanStockLine>();
+    for (const e of list) {
+      const location = kept.has(e.location) ? e.location : STOCK_LOCATION;
+      if (location !== e.location) issue('stock', i.legacyRef, 'stock_location_excluded', 'warning', `${fr(e.qty)} ${i.unit} dans l'emplacement « ${e.location || 'vide'} », non repris : posé en attente.`);
+      const key = `${location}|${e.lot ?? ''}`;
+      const cur = byKey.get(key);
+      if (cur) { cur.qty = round(cur.qty + e.qty, 4); cur.expires ??= e.expires; cur.lotDate ??= e.lotDate; }
+      else byKey.set(key, { item: i.legacyRef, location, lot: e.lot, qty: round(e.qty, 4), expires: e.expires, lotDate: e.lotDate });
+    }
+    let lines = [...byKey.values()];
+    const total = round(lines.reduce((s, l) => s + l.qty, 0), 4);
+    const gap = round(i.stock - total, 4);
+    if (gap < 0) {
+      // L'export compte plus que BC : on ne peut pas savoir quelle ligne est fausse, tout va en attente.
+      issue('stock', i.legacyRef, 'stock_split_over', 'warning', `Les écritures ouvertes comptent ${fr(total)} ${i.unit}, BC ${fr(i.stock)} : stock posé en attente, à ventiler.`);
+      lines = [{ item: i.legacyRef, location: STOCK_LOCATION, lot: null, qty: i.stock, expires: null, lotDate: null }];
+    } else if (gap > 0) {
+      if (lines.length) issue('stock', i.legacyRef, 'stock_split_gap', 'warning', `${fr(gap)} ${i.unit} du stock BC absents des écritures ouvertes : posés en attente.`);
+      else issue('stock', i.legacyRef, 'stock_split_missing', 'warning', `Aucune écriture ouverte pour ${fr(i.stock)} ${i.unit} en stock dans BC : posés en attente.`);
+      const waiting = lines.find((l) => l.location === STOCK_LOCATION && !l.lot);
+      if (waiting) waiting.qty = round(waiting.qty + gap, 4);
+      else lines.push({ item: i.legacyRef, location: STOCK_LOCATION, lot: null, qty: gap, expires: null, lotDate: null });
+    }
+    if (i.lotTracked && lines.some((l) => !l.lot && l.location !== STOCK_LOCATION)) {
+      issue('stock', i.legacyRef, 'lot_missing', 'info', 'Article suivi par lot, mais une partie du stock BC n\'a pas de n° de lot.');
+    }
+    stock.push(...lines);
+  }
+
+  return { categories, items, stock, boms, parties: [...parties.values()], locations, excluded, issues };
 }
 
 function round(n: number, digits: number) { const f = 10 ** digits; return Math.round(n * f) / f; }

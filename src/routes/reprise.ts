@@ -3,10 +3,12 @@
 // les données de BC appartiennent à LSDS, aucune autre marque de l'outil ne doit pouvoir les tirer.
 // La reprise va toujours dans la marque « LSDS (reprise BC) », créée au premier passage et rattachée au compte qui la lance.
 // Une seule reprise à la fois ; l'état (et le dernier rapport) vit en mémoire du serveur.
+import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Guards } from '../app.js';
 import { withContext } from '../db/pool.js';
+import { parseOpenEntries, type OpenEntriesFile } from '../migration/bc/open-entries.js';
 import { REPRISE_BRAND, runReprise, type RepriseResult } from '../migration/bc/run.js';
 
 interface Job {
@@ -17,8 +19,12 @@ interface Job {
   error?: string;
   result?: Omit<RepriseResult, 'xlsx'>;
   xlsx?: Buffer;
+  /** Le fichier d'écritures ouvertes utilisé (null = stock non ventilé). */
+  fileId: string | null;
 }
 let job: Job | null = null;
+// Dernier export « écritures article ouvertes » déposé. En mémoire : à redéposer après un redémarrage du serveur.
+let file: (OpenEntriesFile & { id: string; name: string; by: string; at: string }) | null = null;
 
 const admins = () => (process.env.REPRISE_ADMINS ?? '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
 export const repriseAvailable = (email: string) => !!process.env.BC_MIRROR_URL && admins().includes(email.toLowerCase());
@@ -31,14 +37,43 @@ export function registerReprise(app: FastifyInstance, { auth, ctx }: Guards) {
     return repriseAvailable(email) ? email : null;
   };
   const view = (j: Job | null) => j && {
-    mode: j.mode, by: j.by, startedAt: j.startedAt, finishedAt: j.finishedAt ?? null, running: !j.finishedAt, error: j.error ?? null,
+    mode: j.mode, by: j.by, withFile: !!j.fileId, fileChanged: j.fileId !== (file?.id ?? null), startedAt: j.startedAt, finishedAt: j.finishedAt ?? null, running: !j.finishedAt, error: j.error ?? null,
     ...(j.result ? { controls: j.result.run.controls, counts: j.result.run.counts, issues: j.result.run.issues,
       extracted: j.result.extracted, markdown: j.result.markdown, allOk: j.result.run.controls.every((c) => c.ok) } : {}),
   };
 
+  const fileView = () => file && {
+    name: file.name, by: file.by, at: file.at, rows: file.rows, lines: file.entries.length, skipped: file.skipped,
+    items: new Set(file.entries.map((e) => e.item)).size, withLot: file.entries.filter((e) => e.lot).length,
+    locations: new Set(file.entries.map((e) => e.location)).size, hasExpiry: file.hasExpiry,
+  };
+
   app.get('/reprise-bc', { preHandler: auth }, async (req, reply) => {
     if (!(await guard(req))) return reply.code(404).send({ error: 'Introuvable' });
-    return { brand: REPRISE_BRAND, job: view(job) };
+    return { brand: REPRISE_BRAND, job: view(job), file: fileView() };
+  });
+
+  // Dépôt de l'export Excel « Écritures comptables article » filtré sur Ouvert = Oui (corps = le fichier .xlsx).
+  app.post('/reprise-bc/open-entries', { preHandler: auth }, async (req, reply) => {
+    const email = await guard(req);
+    if (!email) return reply.code(404).send({ error: 'Introuvable' });
+    if (job && !job.finishedAt) return reply.code(409).send({ error: 'Une reprise est en cours : attendez sa fin.' });
+    if (!Buffer.isBuffer(req.body) || !req.body.length) return reply.code(400).send({ error: 'Envoyez le fichier Excel.' });
+    let parsed: OpenEntriesFile;
+    try { parsed = parseOpenEntries(req.body); } catch (e) {
+      return reply.code(400).send({ error: e instanceof Error ? e.message : 'Fichier illisible.' });
+    }
+    if (!parsed.entries.length) return reply.code(400).send({ error: 'Aucune ligne ouverte avec une quantité restante dans ce fichier.' });
+    const name = z.object({ name: z.string().max(200).default('ecritures-article.xlsx') }).parse(req.query).name;
+    file = { ...parsed, id: randomUUID(), name, by: email, at: new Date().toISOString() };
+    return { file: fileView() };
+  });
+
+  app.delete('/reprise-bc/open-entries', { preHandler: auth }, async (req, reply) => {
+    if (!(await guard(req))) return reply.code(404).send({ error: 'Introuvable' });
+    if (job && !job.finishedAt) return reply.code(409).send({ error: 'Une reprise est en cours : attendez sa fin.' });
+    file = null;
+    return { file: null };
   });
 
   app.post('/reprise-bc/run', { preHandler: auth }, async (req, reply) => {
@@ -50,9 +85,14 @@ export function registerReprise(app: FastifyInstance, { auth, ctx }: Guards) {
     if (mode === 'load' && !(job?.mode === 'dry_run' && job.result?.run.controls.every((c) => c.ok))) {
       return reply.code(409).send({ error: "Lancez d'abord un essai à blanc dont tous les contrôles sont justes." });
     }
-    const current: Job = { mode, by: email, startedAt: new Date().toISOString() };
+    // Le chargement doit utiliser exactement le fichier contrôlé par l'essai à blanc.
+    if (mode === 'load' && job!.fileId !== (file?.id ?? null)) {
+      return reply.code(409).send({ error: "Le fichier des écritures a changé depuis l'essai à blanc : relancez un essai à blanc." });
+    }
+    const current: Job = { mode, by: email, startedAt: new Date().toISOString(), fileId: file?.id ?? null };
     job = current;
-    runReprise({ url: process.env.BC_MIRROR_URL, slug: REPRISE_BRAND.slug, owner: email, create: REPRISE_BRAND.name, mode })
+    runReprise({ url: process.env.BC_MIRROR_URL, slug: REPRISE_BRAND.slug, owner: email, create: REPRISE_BRAND.name, mode,
+      openEntries: file?.entries })
       .then(({ xlsx, ...result }) => { current.result = result; current.xlsx = xlsx; })
       .catch((e) => { current.error = e instanceof Error ? e.message : String(e); })
       .finally(() => { current.finishedAt = new Date().toISOString(); });
@@ -67,6 +107,6 @@ export function registerReprise(app: FastifyInstance, { auth, ctx }: Guards) {
 }
 
 /** Pour les tests : oublie la dernière reprise. */
-export function resetRepriseJob() { job = null; }
+export function resetRepriseJob() { job = null; file = null; }
 /** Pour les tests : attend la fin de la reprise en cours. */
 export async function waitReprise() { while (job && !job.finishedAt) await new Promise((r) => setTimeout(r, 20)); }

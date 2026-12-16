@@ -30,7 +30,8 @@ export function readXlsx(buf: Uint8Array): Sheets {
       return f.name.startsWith('xl/') && f.name.endsWith('.xml') || f.name.endsWith('.rels');
     },
   });
-  const read = (name: string) => (files[name] ? strFromU8(files[name]!) : '');
+  // Certains logiciels (Business Central) préfixent les balises (<x:row>, <x:c>…) : on retire les préfixes d'espace de noms.
+  const read = (name: string) => (files[name] ? strFromU8(files[name]!).replace(/<(\/?)[A-Za-z][\w.-]*:/g, '<$1') : '');
   const workbook = read('xl/workbook.xml');
   if (!workbook) throw new Error("Ce fichier n'est pas un classeur Excel (.xlsx)");
 
