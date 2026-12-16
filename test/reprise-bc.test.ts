@@ -134,6 +134,32 @@ describe('nettoyage BC (règles)', () => {
     expect(issueCodes(loop)).toContain('bom_cycle');
   });
 
+  it('reprend les vraies nomenclatures BC à la place des OF et écarte les orphelines', () => {
+    const l = (bom: string, line: number, component: string, qtyPer: number, unit: string, scrapPct = 0) => ({ bom, line, component, qtyPer, unit, scrapPct });
+    const bc = clean({ ...RAW, bcBoms: {
+      lines: [
+        ...['AR000284', 'AR000703', 'AR000884', 'AR003993'].map((c, i) => l('NP1', (i + 1) * 10000, c, 1, 'UNITE')),
+        l('NP2', 10000, 'AR0004481', 7.9, 'ML'), l('NP2', 20000, 'AR002344', 1, 'UNITE', 3), l('NP2', 30000, 'AR002630', 1, 'PIECE'),
+        l('NP3', 10000, 'AR000062', 1, 'GR'),
+        l('NP4', 10000, 'AR000284', 2, 'UNITE'),
+      ],
+      links: [{ item: 'AR000415', bom: 'NP1' }, { item: 'AR000703', bom: 'NP2' }, { item: 'AR003993', bom: 'NP3' }, { item: 'AR001111', bom: 'NP9' }],
+    } });
+    const kit = bc.boms.find((b) => b.product === 'AR000415')!;
+    expect(kit).toMatchObject({ confidence: 'sure', source: 'Nomenclature BC NP1' });
+    expect(kit.lines).toHaveLength(4);
+    const vapo = bc.boms.find((b) => b.product === 'AR000703')!;
+    expect(vapo.lines.find((x) => x.component === 'AR0004481')).toMatchObject({ qty: 0.0079, unit: 'l' });
+    expect(vapo.lines.find((x) => x.component === 'AR002344')).toMatchObject({ qty: 1, scrapPct: 3 });
+    // Grammes pour un article géré à l'unité : quantité reprise, nomenclature à vérifier.
+    expect(bc.boms.find((b) => b.product === 'AR003993')!.confidence).toBe('to_check');
+    expect(issueCodes(bc, 'AR003993')).toEqual(['unit_mismatch']);
+    expect(bc.excluded).toEqual(expect.arrayContaining([
+      { entity: 'nomenclature', ref: 'NP4', reason: 'Nomenclature BC rattachée à aucun article' },
+      { entity: 'nomenclature', ref: 'AR001111', reason: 'Nomenclature NP9 absente du classeur' },
+    ]));
+  });
+
   it('tiers : rôles, canaux, archivage, comptes de test, codes partagés, doublons', () => {
     const p = (code: string) => d.parties.find((x) => x.code === code)!;
     expect(p('F91COS01').roles).toEqual(['vendor', 'subcontractor']);

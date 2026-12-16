@@ -187,8 +187,15 @@ export async function loadClean(db: pg.PoolClient, raw: RawDataset, data: CleanD
     await one(`SELECT count(*) AS n FROM (SELECT 1 FROM stock_movements m JOIN locations l ON l.id = m.location_id
       JOIN products p ON p.id = m.product_id WHERE l.code = $1 AND p.legacy_ref = ANY($2)
       GROUP BY m.product_id, m.lot_id HAVING sum(m.qty) <> 0) d`, [STOCK_LOCATION, legacy]));
-  const outputs = new Set(raw.ofLines.map((l) => l.outputItem)).size;
-  check('Articles fabriqués par OF = nomenclatures reprises + écartées', outputs, data.boms.length + excludedOf('nomenclature'));
+  if (raw.bcBoms) {
+    const linked = new Set(raw.bcBoms.links.map((l) => l.item)).size;
+    const usedBoms = new Set(raw.bcBoms.links.map((k) => k.bom));
+    const orphans = [...new Set(raw.bcBoms.lines.map((l) => l.bom))].filter((b) => !usedBoms.has(b)).length;
+    check('Articles et nomenclatures du classeur BC = nomenclatures reprises + écartées', linked + orphans, data.boms.length + excludedOf('nomenclature'));
+  } else {
+    const outputs = new Set(raw.ofLines.map((l) => l.outputItem)).size;
+    check('Articles fabriqués par OF = nomenclatures reprises + écartées', outputs, data.boms.length + excludedOf('nomenclature'));
+  }
   check('Nomenclatures actives issues de la reprise', data.boms.length, await one(
     `SELECT count(*) AS n FROM boms b JOIN products p ON p.id = b.product_id WHERE b.active AND b.subcontractor_id IS NULL AND p.legacy_ref = ANY($1)`, [data.boms.map((b) => b.product)]));
   check('Lignes de nomenclature', data.boms.reduce((s, b) => s + b.lines.length, 0), await one(
