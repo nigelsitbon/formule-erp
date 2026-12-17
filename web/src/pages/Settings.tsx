@@ -21,6 +21,7 @@ export function Settings({ me, tab, onChanged }: { me: Me; tab?: string; onChang
   const tabs = [
     ...(canEdit ? [{ id: 'import', label: 'Import Excel' }] : []),
     { id: 'articles', label: 'Articles et coûts' },
+    { id: 'societe', label: 'Société' },
     ...(me.permissions.sales !== 'none' ? [{ id: 'gratuites', label: 'Gratuités' }] : []),
     { id: 'membres', label: 'Membres' },
     { id: 'droits', label: 'Droits par rôle' },
@@ -32,7 +33,8 @@ export function Settings({ me, tab, onChanged }: { me: Me; tab?: string; onChang
       <PageHeader title="Paramètres" description="Catalogue, règles de la marque, équipe et accès de chaque rôle." />
       <Tabs label="Sections des paramètres" items={tabs} value={current} onChange={(id: string) => go(`parametres/${id}`)} />
       {current === 'import' && <ImportWizard />}
-      {current === 'articles' && <BrandRules canEdit={canEdit} />}
+      {current === 'articles' && <BrandRules canEdit={canEdit} only="articles" />}
+      {current === 'societe' && <BrandRules canEdit={canEdit} only="company" />}
       {current === 'gratuites' && <FreeGoodsRules canEdit={me.permissions.sale_prices === 'edit'} />}
       {current === 'membres' && <Members me={me} canEdit={canEdit} />}
       {current === 'droits' && <Matrix canEdit={canEdit} onChanged={onChanged} />}

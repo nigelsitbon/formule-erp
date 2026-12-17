@@ -1,5 +1,5 @@
 import React from 'react';
-import { Alert, Button, Input, RadioGroup, Select, Switch, Table } from '../design-system/Formule.jsx';
+import { Alert, Button, Input, RadioGroup, Select, Switch, Table, Textarea } from '../design-system/Formule.jsx';
 import { api, euro } from '../api';
 import { KINDS, type Kind } from '../kinds';
 
@@ -10,7 +10,21 @@ interface Settings {
   codification: { separator: '-' | '' | '.'; rules: Record<Kind, Rule> };
   costing?: { reference: 'cheapest' | 'latest'; includeScrap: boolean; defaultBatch: number; quoteWarningDays: number };
   pricing?: { channels: Record<string, ChannelRule> };
+  company?: Company;
 }
+interface Company { legalName: string; address: string; siren: string; vatNumber: string; legalForm: string; rcs: string; iban: string; bic: string; email: string; phone: string }
+const COMPANY_FIELDS: { key: keyof Company; label: string; hint?: string; long?: boolean }[] = [
+  { key: 'legalName', label: 'Raison sociale', hint: 'Telle qu’inscrite au registre, par exemple « Maison Démo SAS ».' },
+  { key: 'legalForm', label: 'Forme et capital', hint: 'Par exemple « SAS au capital de 10 000 € ».' },
+  { key: 'address', label: 'Adresse du siège', long: true },
+  { key: 'siren', label: 'SIREN' },
+  { key: 'rcs', label: 'RCS', hint: 'Par exemple « RCS Paris 123 456 789 ».' },
+  { key: 'vatNumber', label: 'N° de TVA intracommunautaire' },
+  { key: 'iban', label: 'IBAN', hint: 'Imprimé sur la facture pour le virement.' },
+  { key: 'bic', label: 'BIC' },
+  { key: 'email', label: 'E-mail de facturation' },
+  { key: 'phone', label: 'Téléphone' },
+];
 const EXAMPLE_COST = 2.37;
 function round(r: ChannelRule, cost: number) {
   const raw = cost * r.coef;
@@ -20,7 +34,7 @@ function round(r: ChannelRule, cost: number) {
   return Math.round(raw * 100) / 100;
 }
 
-export function BrandRules({ canEdit }: { canEdit: boolean }) {
+export function BrandRules({ canEdit, only }: { canEdit: boolean; only: 'articles' | 'company' }) {
   const [s, setS] = React.useState<Settings | null>(null);
   const [channels, setChannels] = React.useState<{ code: string; name: string }[]>([]);
   const [saved, setSaved] = React.useState<string | null>(null);
@@ -44,7 +58,7 @@ export function BrandRules({ canEdit }: { canEdit: boolean }) {
       {error && <Alert tone="negative">{error}</Alert>}
       {saved && <Alert tone="positive" onClose={() => setSaved(null)}>{saved}</Alert>}
 
-      <section className="app-stack">
+      {only === 'articles' && <section className="app-stack">
         <div>
           <h2 className="fm-text-heading">Codification des articles</h2>
           <p className="app-muted">À la création d'un article, le code est proposé selon son type : un préfixe, puis un numéro qui suit le plus grand déjà pris.
@@ -61,9 +75,9 @@ export function BrandRules({ canEdit }: { canEdit: boolean }) {
               aria-label={`Chiffres ${k.label}`} onChange={(e) => setRule(k.id, { digits: Number(e.target.value) })}>{[3, 4, 5, 6, 7, 8].map((d) => <option key={d} value={d}>{d}</option>)}</select> },
           { key: 'example', label: 'Premier code', mono: true, align: 'right' as const, render: (k: (typeof KINDS)[number]) => code(s.codification.rules[k.id]) },
         ]} />
-      </section>
+      </section>}
 
-      {s.costing && <section className="app-stack">
+      {only === 'articles' && s.costing && <section className="app-stack">
         <div>
           <h2 className="fm-text-heading">Coût de revient</h2>
           <p className="app-muted">Le coût d'un produit additionne ses composants (au prix fournisseur) et la façon. Un coffret additionne le coût des produits qu'il contient.</p>
@@ -87,7 +101,7 @@ export function BrandRules({ canEdit }: { canEdit: boolean }) {
         </div>
       </section>}
 
-      {s.pricing && <section className="app-stack">
+      {only === 'articles' && s.pricing && <section className="app-stack">
         <div>
           <h2 className="fm-text-heading">Prix de vente conseillés</h2>
           <p className="app-muted">Pour chaque canal, choisissez si le prix se saisit librement ou se calcule à partir du coût de revient.
@@ -109,6 +123,21 @@ export function BrandRules({ canEdit }: { canEdit: boolean }) {
           { key: 'example', label: `Exemple pour un coût de ${euro(EXAMPLE_COST)}`, align: 'right' as const, mono: true,
             render: (c: { code: string }) => (channelRule(c.code).method === 'coef' ? euro(round(channelRule(c.code), EXAMPLE_COST)) : 'prix libre') },
         ]} />
+      </section>}
+
+      {only === 'company' && s.company && <section className="app-stack">
+        <div>
+          <h2 className="fm-text-heading">Société : en-tête des bons de livraison et des factures</h2>
+          <p className="app-muted">Une facture doit porter la raison sociale, l'adresse, le SIREN et le n° de TVA du vendeur.
+            Ce qui est rempli ici s'imprime en haut des BL et des factures ; tant qu'un champ manque, la facture le signale à l'impression.</p>
+        </div>
+        <div className="app-formgrid app-formgrid--2">
+          {COMPANY_FIELDS.map((f) => f.long
+            ? <Textarea key={f.key} label={f.label} hint={f.hint} rows={3} value={s.company![f.key]} disabled={!canEdit}
+                onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) => setS({ ...s, company: { ...s.company!, [f.key]: e.target.value } })} />
+            : <Input key={f.key} label={f.label} hint={f.hint} value={s.company![f.key]} disabled={!canEdit}
+                onChange={(e: React.ChangeEvent<HTMLInputElement>) => setS({ ...s, company: { ...s.company!, [f.key]: e.target.value } })} />)}
+        </div>
       </section>}
 
       {canEdit && <div className="app-actions"><Button variant="primary" onClick={save}>Enregistrer les réglages</Button></div>}

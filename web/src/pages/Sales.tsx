@@ -1,9 +1,10 @@
 import React from 'react';
-import { Alert, Badge, Button, Checkbox, DataList, EmptyState, Input, PageHeader, Select, Table, Tabs } from '../design-system/Formule.jsx';
+import { Alert, Badge, Button, Checkbox, DataList, EmptyState, Input, PageHeader, Select, Table, Tabs, Textarea } from '../design-system/Formule.jsx';
 import { Panel } from '../components/Panel';
 import { api, euro, qty } from '../api';
 import { ArticlePicker } from '../components/ArticlePicker';
 import { go, type Me } from '../App';
+import { InvoicePrint, ShipmentPrint } from './SalesPrint';
 
 // Ventes : devis → commande (stock réservé) → envois → factures → avoirs et encaissements.
 
@@ -24,6 +25,8 @@ const date = (d: string | null | undefined) => (d ? new Date(d).toLocaleDateStri
 
 export function Sales({ me, route }: { me: Me; route: string[] }) {
   if (route[1] === 'nouvelle') return <OrderForm me={me} />;
+  if (route[1] === 'bl' && route[2]) return <ShipmentPrint number={route[2]} />;
+  if (route[1] === 'factures' && route[2] && route[3] === 'imprimer') return <InvoicePrint number={route[2]} />;
   if (route[1] === 'factures' && route[2]) return <InvoicePage me={me} number={route[2]} />;
   if (route[1] && route[1] !== 'factures') return <OrderPage me={me} number={route[1]} />;
   return <SalesList me={me} tab={route[1] === 'factures' ? 'factures' : undefined} />;
@@ -84,7 +87,8 @@ function SalesList({ me, tab: initial }: { me: Me; tab?: string }) {
 }
 
 // ------------------------------------------------------------------ Saisie rapide
-interface Customer { code: string; name: string; country: string | null; channel: string | null; blocked: boolean }
+interface Customer { code: string; name: string; country: string | null; channel: string | null; blocked: boolean; payment_term: string | null; shipping_address: string | null }
+interface Term { code: string; label: string; installments: { percent: number; days: number; basis: string; beforeShipment: boolean }[] }
 interface CatItem { sku: string; name: string; kind?: string; range_name: string | null; unit_price: string | null; available: string }
 interface Draft { sku: string; qty: string; discount: string; free: boolean }
 const emptyLine = (): Draft => ({ sku: '', qty: '', discount: '', free: false });
@@ -92,12 +96,24 @@ const emptyLine = (): Draft => ({ sku: '', qty: '', discount: '', free: false })
 interface OrderDetail {
   number: string; status: Status; ordered_on: string; customer: string; customer_name: string; country: string | null; channel: string; location: string;
   external_ref: string | null; notes: string | null; salesperson: string | null; total_net: number; total_tax: number; total_gross: number; to_invoice: boolean;
-  lines: { seq: number; sku: string; name: string; qty: string; qty_shipped: string; qty_cancelled: string; qty_reserved: string; qty_backorder: number; qty_invoiced: string;
+  payment_term: string | null; payment_term_label: string | null; shipping_address: string | null;
+  deposit: { percent: number; required: number; received: number; missing: number; blocking: boolean; waived: { at: string; reason: string } | null };
+  deposits: { received_on: string; amount: string; method: string | null; bank_ref: string | null; unallocated: string }[];
+  lines: { seq: number; sku: string; name: string; qty: string; qty_shipped: string; qty_cancelled: string; qty_reserved: string; qty_preparing: string; qty_backorder: number; qty_invoiced: string;
     available: string; unit_price: string; discount_percent: string; is_free: boolean; free_rule: string | null; free_rule_id: string | null; vat_rate: string; amount_net: number }[];
   free_goods: { hints: { ruleId: string; rule: string; message: string; canRoundUp?: boolean }[]; off: { id: string; name: string }[]; rounded_up: { id: string; name: string }[] };
-  shipments: { number: string; shipped_on: string; lines: { sku: string; lot: string | null; qty: string }[] }[];
+  shipments: Shipment[];
   invoices: { number: string; issued_on: string; due_on: string; total_gross: string; balance: string }[];
 }
+
+type ShipStatus = 'to_prepare' | 'shipped' | 'cancelled';
+interface Shipment { number: string; status: ShipStatus; shipped_on: string | null; created_at: string; carrier: string | null; tracking: string | null;
+  lines: { sku: string; name: string; lot: string | null; qty_requested: number; qty_shipped: number | null; qty: number; gap_reason: string | null }[] }
+const SHIP_STATUS: Record<ShipStatus, { label: string; tone: 'neutral' | 'accent' | 'warning' | 'positive' | 'negative' }> = {
+  to_prepare: { label: 'À préparer au dépôt', tone: 'warning' },
+  shipped: { label: 'Parti', tone: 'positive' },
+  cancelled: { label: 'Annulé', tone: 'negative' },
+};
 
 function OrderForm({ me, existing }: { me: Me; existing?: OrderDetail }) {
   const [customers, setCustomers] = React.useState<Customer[]>([]);
@@ -105,6 +121,8 @@ function OrderForm({ me, existing }: { me: Me; existing?: OrderDetail }) {
   const [cust, setCust] = React.useState(existing?.customer ?? '');
   const [channel, setChannel] = React.useState(existing?.channel ?? '');
   const [ref, setRef] = React.useState(existing?.external_ref ?? '');
+  const [terms, setTerms] = React.useState<Term[]>([]);
+  const [term, setTerm] = React.useState(existing?.payment_term ?? '');
   const [notes, setNotes] = React.useState(existing?.notes ?? '');
   const [catalogue, setCatalogue] = React.useState<CatItem[]>([]);
   const [lines, setLines] = React.useState<Draft[]>(existing
@@ -116,10 +134,10 @@ function OrderForm({ me, existing }: { me: Me; existing?: OrderDetail }) {
   const refs = React.useRef<(HTMLInputElement | null)[]>([]);
 
   const loadCustomers = () => api<Customer[]>('/customers').then(setCustomers);
-  React.useEffect(() => { void loadCustomers(); api<{ code: string; name: string }[]>('/channels').then(setChannels); }, []);
+  React.useEffect(() => { void loadCustomers(); api<{ code: string; name: string }[]>('/channels').then(setChannels); api<Term[]>('/payment-terms').then(setTerms).catch(() => null); }, []);
   React.useEffect(() => { // le canal suit le client tant qu'on ne l'a pas choisi à la main
     const c = customers.find((x) => x.code === cust);
-    if (c && !existing) setChannel(c.channel ?? (c.country && c.country !== 'FR' ? 'EXPORT' : 'FRANCE'));
+    if (c && !existing) { setChannel(c.channel ?? (c.country && c.country !== 'FR' ? 'EXPORT' : 'FRANCE')); setTerm(c.payment_term ?? ''); }
   }, [cust, customers]);
   React.useEffect(() => { if (channel) api<CatItem[]>(`/sales/catalogue?channel=${encodeURIComponent(channel)}`).then(setCatalogue); }, [channel]);
 
@@ -158,7 +176,7 @@ function OrderForm({ me, existing }: { me: Me; existing?: OrderDetail }) {
     if (bad) { setError(!bad.item ? `Référence inconnue : ${bad.sku}` : `Quantité manquante pour ${bad.sku}`); return; }
     setBusy(true);
     try {
-      const body = { customer: cust, channel, externalRef: ref || undefined, notes: notes || undefined,
+      const body = { customer: cust, channel, externalRef: ref || undefined, notes: notes || undefined, paymentTerm: term || undefined,
         lines: filled.map((l) => ({ sku: l.sku.trim(), qty: l.q, free: l.free || undefined, discountPercent: !l.free && l.discount ? Number(l.discount.replace(',', '.')) : undefined })) };
       const o = existing
         ? await api<OrderDetail>(`/orders/${existing.number}`, { method: 'PUT', json: body })
@@ -184,6 +202,9 @@ function OrderForm({ me, existing }: { me: Me; existing?: OrderDetail }) {
         <Select label="Canal et tarif" value={channel} onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setChannel(e.target.value)}
           options={channels.map((c) => ({ value: c.code, label: c.name }))} />
         <Input label="Référence client" value={ref} placeholder="N° de bon de commande" onChange={(e: React.ChangeEvent<HTMLInputElement>) => setRef(e.target.value)} />
+        <Select label="Conditions de paiement" value={term} placeholder="Celles du client" onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setTerm(e.target.value)}
+          hint={terms.find((t) => t.code === term)?.installments.some((i) => i.beforeShipment) ? 'Acompte avant enlèvement : la commande ne partira pas avant de l’avoir reçu.' : undefined}
+          options={terms.map((t) => ({ value: t.code, label: t.label }))} />
       </div>
 
       <div className="app-entry" role="table" aria-label="Lignes de commande">
@@ -241,12 +262,17 @@ function OrderForm({ me, existing }: { me: Me; existing?: OrderDetail }) {
 
 function CustomerForm({ onClose, onSaved }: { onClose: () => void; onSaved: (code: string) => void }) {
   const [error, setError] = React.useState<string | null>(null);
+  const [terms, setTerms] = React.useState<Term[]>([]);
+  React.useEffect(() => { api<Term[]>('/payment-terms').then(setTerms).catch(() => null); }, []);
   async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = Object.fromEntries(new FormData(e.currentTarget)) as Record<string, string>;
     try {
       const code = f.code!.trim().toUpperCase();
-      await api('/parties', { json: { code, name: f.name, roles: [f.role], country: f.country.toUpperCase() || undefined, email: f.email || undefined } });
+      await api('/parties', { json: { code, name: f.name, roles: [f.role], country: f.country!.toUpperCase() || undefined, email: f.email || undefined,
+        channelCode: f.role === 'distributor' || (f.country && f.country.toUpperCase() !== 'FR') ? 'EXPORT' : undefined,
+        paymentTerm: f.term || undefined, vatNumber: f.vat || undefined,
+        billingAddress: f.billing || undefined, shippingAddress: f.shipping || undefined } });
       onSaved(code);
     } catch (err) { setError((err as Error).message); }
   }
@@ -259,6 +285,11 @@ function CustomerForm({ onClose, onSaved }: { onClose: () => void; onSaved: (cod
         <Select name="role" label="Type" defaultValue="customer" options={[{ value: 'customer', label: 'Client (institut, spa, revendeur)' }, { value: 'distributor', label: 'Distributeur export' }]} />
         <Input name="country" label="Pays (code à 2 lettres)" defaultValue="FR" maxLength={2} hint="FR : TVA 20 %. Autre pays : TVA 0 %." />
         <Input name="email" type="email" label="E-mail" />
+        <Select name="term" label="Conditions de paiement" defaultValue="30J" options={terms.map((t) => ({ value: t.code, label: t.label }))}
+          hint="Avec un acompte avant enlèvement, la commande ne part pas tant qu'il n'est pas reçu." />
+        <Input name="vat" label="N° de TVA intracommunautaire" hint="Client européen hors France : imprimé sur la facture (autoliquidation)." />
+        <Textarea name="billing" label="Adresse de facturation" rows={3} />
+        <Textarea name="shipping" label="Adresse de livraison" rows={3} hint="Laissez vide si c'est la même." />
       </form>
     </Panel>
   );
@@ -270,12 +301,13 @@ function OrderPage({ me, number }: { me: Me; number: string }) {
   const [error, setError] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [editing, setEditing] = React.useState(false);
+  const [panel, setPanel] = React.useState<{ kind: 'deposit' | 'waiver' } | { kind: 'confirm'; shipment: Shipment } | null>(null);
   const load = React.useCallback(() => api<OrderDetail>(`/orders/${number}`).then(setO).catch((e) => setError(e.message)), [number]);
   React.useEffect(() => { void load(); setEditing(false); }, [load]);
 
   async function act(path: string, after?: (r: { number?: string }) => void, json?: object) {
     setBusy(true); setError(null);
-    try { const r = await api<OrderDetail & { number: string }>(`/orders/${number}/${path}`, { method: 'POST', ...(json ? { json } : {}) }); if (after) after(r); else setO(r); }
+    try { const r = await api<OrderDetail & { number: string }>(path.startsWith('/') ? path : `/orders/${number}/${path}`, { method: 'POST', ...(json ? { json } : {}) }); if (after) after(r); else setO(r); }
     catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }
   if (!o) return <div className="app-page">{error ? <Alert tone="negative">{error}</Alert> : <PageHeader title={number} description="Chargement…" />}</div>;
@@ -285,7 +317,9 @@ function OrderPage({ me, number }: { me: Me; number: string }) {
   const canInvoice = me.permissions.invoicing === 'edit';
   const open = ['confirmed', 'in_progress'].includes(o.status);
   const reserved = o.lines.reduce((s, l) => s + Number(l.qty_reserved), 0);
+  const freeReserved = o.lines.reduce((s, l) => s + Number(l.qty_reserved) - Number(l.qty_preparing), 0);
   const backorder = o.lines.reduce((s, l) => s + l.qty_backorder, 0);
+  const dep = o.deposit;
 
   return (
     <div className="app-page">
@@ -297,13 +331,25 @@ function OrderPage({ me, number }: { me: Me; number: string }) {
             <Button onClick={() => setEditing(true)} icon="pencil">Modifier</Button>
             <Button variant="primary" disabled={busy} onClick={() => act('confirm')}>Confirmer la commande</Button>
           </>}
-          {open && canSell && reserved > 0 && <Button variant="primary" disabled={busy} onClick={() => act('ship')}>Expédier le disponible</Button>}
-          {o.to_invoice && canInvoice && <Button variant={open && reserved > 0 ? 'secondary' : 'primary'} disabled={busy}
+          {open && canSell && freeReserved > 0 && <Button variant="primary" icon="package" disabled={busy || dep.blocking}
+            onClick={() => act('shipments', (r) => setO((r as unknown as { order: OrderDetail }).order))}>Préparer l'envoi</Button>}
+          {o.to_invoice && canInvoice && <Button variant={open && freeReserved > 0 ? 'secondary' : 'primary'} disabled={busy}
             onClick={() => act('invoice', (r) => go(`ventes/factures/${r.number}`))}>Facturer les envois</Button>}
           {(o.status === 'draft' || open) && canSell && <Button variant="ghost" disabled={busy} onClick={() => act('cancel')}>
             {o.status === 'in_progress' ? 'Solder le reliquat' : 'Annuler'}</Button>}
         </div>} />
       {error && <Alert tone="negative">{error}</Alert>}
+      {dep.percent > 0 && o.status !== 'cancelled' && (dep.blocking
+        ? <Alert tone="warning" title={`Acompte attendu avant enlèvement : ${euro(dep.missing)}`}
+            action={canInvoice ? <div className="app-row">
+              <Button size="sm" variant="primary" onClick={() => setPanel({ kind: 'deposit' })}>Enregistrer l'acompte</Button>
+              <Button size="sm" variant="ghost" onClick={() => setPanel({ kind: 'waiver' })}>Lever le blocage</Button></div> : undefined}>
+            Les conditions « {o.payment_term_label} » demandent {qty(dep.percent)} % du TTC ({euro(dep.required)}) avant l'envoi. Reçu : {euro(dep.received)}.
+            {!canInvoice && ' La comptabilité enregistre l’acompte dès réception ; l’envoi se débloque alors.'}
+          </Alert>
+        : <p className="app-muted app-small">{dep.waived
+            ? `Blocage d'acompte levé : ${dep.waived.reason}.`
+            : `Acompte avant enlèvement reçu : ${euro(dep.received)} sur ${euro(dep.required)} attendus.`}</p>)}
       {open && backorder > 0 && <Alert tone="warning" title={`${qty(backorder)} unité${backorder > 1 ? 's' : ''} en reliquat`}>
         Le stock manque pour une partie de la commande. Elle sera réservée automatiquement au prochain envoi si le stock est arrivé.</Alert>}
 
@@ -311,6 +357,8 @@ function OrderPage({ me, number }: { me: Me; number: string }) {
         { label: 'Date', value: date(o.ordered_on) },
         { label: 'Référence client', value: o.external_ref ?? '—' },
         { label: 'Commercial', value: o.salesperson ?? '—' },
+        { label: 'Conditions de paiement', value: o.payment_term_label ?? '—' },
+        { label: 'Livraison', value: o.shipping_address ? <span className="app-prewrap">{o.shipping_address}</span> : '—' },
         ...(o.notes ? [{ label: 'Note', value: o.notes }] : []),
       ]} />
 
@@ -324,6 +372,7 @@ function OrderPage({ me, number }: { me: Me; number: string }) {
         { key: 'qty', label: 'Commandé', align: 'right' as const, mono: true, render: (l: OrderDetail['lines'][number]) => qty(l.qty) },
         ...(o.status === 'draft' ? [{ key: 'available', label: 'Dispo', align: 'right' as const, mono: true, render: (l: OrderDetail['lines'][number]) => qty(l.available) }] : [
           { key: 'qty_reserved', label: 'Réservé', align: 'right' as const, mono: true, render: (l: OrderDetail['lines'][number]) => qty(l.qty_reserved) },
+          { key: 'qty_preparing', label: 'Au dépôt', align: 'right' as const, mono: true, render: (l: OrderDetail['lines'][number]) => (Number(l.qty_preparing) ? qty(l.qty_preparing) : '—') },
           { key: 'qty_backorder', label: 'Reliquat', align: 'right' as const, mono: true, render: (l: OrderDetail['lines'][number]) => (l.qty_backorder ? <span className="app-warn">{qty(l.qty_backorder)}</span> : '—') },
           { key: 'qty_shipped', label: 'Expédié', align: 'right' as const, mono: true, render: (l: OrderDetail['lines'][number]) => qty(l.qty_shipped) },
         ]),
@@ -340,16 +389,10 @@ function OrderPage({ me, number }: { me: Me; number: string }) {
       </div>
 
       {o.shipments.length > 0 && <section className="app-section">
-        <h2 className="fm-text-heading">Envois</h2>
-        <Table density="compact" rowKey={(r: { key: string }) => r.key}
-          rows={o.shipments.flatMap((s) => s.lines.map((l, i) => ({ key: `${s.number}-${i}`, number: i ? '' : s.number, shipped_on: i ? '' : date(s.shipped_on), ...l })))}
-          columns={[
-            { key: 'number', label: 'Bon de livraison', mono: true },
-            { key: 'shipped_on', label: 'Date', mono: true },
-            { key: 'sku', label: 'Référence', mono: true, primary: true },
-            { key: 'lot', label: 'Lot', mono: true, render: (r: { lot: string | null }) => r.lot ?? '—' },
-            { key: 'qty', label: 'Quantité', align: 'right' as const, mono: true, render: (r: { qty: string }) => qty(r.qty) },
-          ]} />
+        <h2 className="fm-text-heading">Bons de livraison</h2>
+        {o.shipments.map((sh) => <ShipmentCard key={sh.number} sh={sh} canSell={canSell} busy={busy}
+          onConfirm={() => setPanel({ kind: 'confirm', shipment: sh })}
+          onCancel={() => act(`/shipments/${sh.number}/cancel`)} />)}
       </section>}
 
       {o.invoices.length > 0 && <section className="app-section">
@@ -362,6 +405,9 @@ function OrderPage({ me, number }: { me: Me; number: string }) {
           { key: 'balance', label: 'Reste dû', align: 'right' as const, mono: true, render: (i: OrderDetail['invoices'][number]) => euro(i.balance) },
         ]} />
       </section>}
+      {panel?.kind === 'deposit' && <DepositForm o={o} onClose={() => setPanel(null)} onDone={(r) => { setO(r); setPanel(null); }} />}
+      {panel?.kind === 'waiver' && <WaiverForm o={o} onClose={() => setPanel(null)} onDone={(r) => { setO(r); setPanel(null); }} />}
+      {panel?.kind === 'confirm' && <ConfirmShipmentForm sh={panel.shipment} onClose={() => setPanel(null)} onDone={(r) => { setO(r); setPanel(null); }} />}
     </div>
   );
 }
@@ -372,7 +418,9 @@ interface InvoiceDetail {
   customer: string; customer_name: string; order_number: string | null; status: string;
   lines: { sku: string; name: string; lot: string | null; qty: string; unit_price: string; discount_percent: string; vat_rate: string; amount_net: string }[];
   credit_notes: { number: string; issued_on: string; reason: string; total_gross: string }[];
-  payments: { received_on: string; amount: string; method: string | null }[];
+  payments: { received_on: string; amount: string; method: string | null; deposit: boolean }[];
+  installments: { seq: number; due_on: string; amount: string }[];
+  payment_term_label: string | null;
 }
 
 function InvoicePage({ me, number }: { me: Me; number: string }) {
@@ -389,10 +437,11 @@ function InvoicePage({ me, number }: { me: Me; number: string }) {
       <div className="app-back"><Button variant="ghost" size="sm" icon="chevron-left" onClick={() => go(inv.order_number ? `ventes/${inv.order_number}` : 'ventes/factures')}>{inv.order_number ?? 'Factures'}</Button></div>
       <PageHeader title={<span className="app-row">Facture {inv.number}<Badge tone={st.tone}>{st.label}</Badge></span>}
         description={`${inv.customer_name} · émise le ${date(inv.issued_on)} · échéance ${date(inv.due_on)}`}
-        actions={canEdit ? <div className="app-row">
-          {Number(inv.balance) > 0 && <Button variant="primary" onClick={() => setModal('payment')}>Enregistrer un paiement</Button>}
-          <Button onClick={() => setModal('credit')}>Faire un avoir</Button>
-        </div> : undefined} />
+        actions={<div className="app-row">
+          <Button variant="ghost" icon="file-text" onClick={() => go(`ventes/factures/${inv.number}/imprimer`)}>Imprimer</Button>
+          {canEdit && Number(inv.balance) > 0 && <Button variant="primary" onClick={() => setModal('payment')}>Enregistrer un paiement</Button>}
+          {canEdit && <Button onClick={() => setModal('credit')}>Faire un avoir</Button>}
+        </div>} />
       {error && <Alert tone="negative">{error}</Alert>}
       <Table density="compact" rowKey={(l: InvoiceDetail['lines'][number]) => `${l.sku}-${l.lot}`} rows={inv.lines} columns={[
         { key: 'sku', label: 'Référence', mono: true },
@@ -414,11 +463,18 @@ function InvoicePage({ me, number }: { me: Me; number: string }) {
           { label: 'Reste dû', value: euro(inv.balance), mono: true },
         ]} />
       </div>
+      {inv.installments.length > 0 && <section className="app-section">
+        <h2 className="fm-text-heading">Échéances{inv.payment_term_label ? ` · ${inv.payment_term_label}` : ''}</h2>
+        <Table density="compact" rowKey="seq" rows={inv.installments} columns={[
+          { key: 'due_on', label: 'Échéance', mono: true, primary: true, render: (i: InvoiceDetail['installments'][number]) => date(i.due_on) },
+          { key: 'amount', label: 'Montant TTC', align: 'right' as const, mono: true, render: (i: InvoiceDetail['installments'][number]) => euro(i.amount) },
+        ]} />
+      </section>}
       {(inv.credit_notes.length > 0 || inv.payments.length > 0) && <section className="app-section">
         <h2 className="fm-text-heading">Avoirs et paiements</h2>
         <Table density="compact" rowKey="k" rows={[
           ...inv.credit_notes.map((c) => ({ k: c.number, date: c.issued_on, what: `Avoir ${c.number}`, detail: c.reason, amount: c.total_gross })),
-          ...inv.payments.map((p, i) => ({ k: `p${i}`, date: p.received_on, what: 'Paiement', detail: p.method ?? '', amount: p.amount })),
+          ...inv.payments.map((p, i) => ({ k: `p${i}`, date: p.received_on, what: p.deposit ? 'Acompte reçu sur la commande' : 'Paiement', detail: p.method ?? '', amount: p.amount })),
         ].sort((a, b) => a.date.localeCompare(b.date))} columns={[
           { key: 'date', label: 'Date', mono: true, render: (r: { date: string }) => date(r.date) },
           { key: 'what', label: 'Opération', primary: true },
@@ -512,5 +568,119 @@ function FreeGoodsBar({ o, canSell, busy, toggle, roundUp }: { o: OrderDetail; c
           <Button size="sm" variant="ghost" disabled={busy} onClick={() => roundUp(id, true)}>Arrondir au-dessus</Button>
         </div>))}
     </div>
+  );
+}
+
+// ------------------------------------------------------------------ Bons de livraison
+// Un BL part « à préparer » au dépôt, puis le dépôt confirme ce qui est parti. Un écart reste écrit sur le BL.
+function ShipmentCard({ sh, canSell, busy, onConfirm, onCancel }: { sh: Shipment; canSell: boolean; busy: boolean; onConfirm: () => void; onCancel: () => void }) {
+  const st = SHIP_STATUS[sh.status];
+  const gaps = sh.lines.filter((l) => l.gap_reason);
+  return (
+    <div className="app-shipment">
+      <div className="app-shipment__head">
+        <span className="app-row"><span className="app-mono">{sh.number}</span><Badge tone={st.tone}>{st.label}</Badge></span>
+        <span className="app-muted app-small">
+          {sh.status === 'shipped' ? `Parti le ${date(sh.shipped_on)}` : `Créé le ${date(sh.created_at)}`}
+          {sh.carrier ? ` · ${sh.carrier}` : ''}{sh.tracking ? ` · suivi ${sh.tracking}` : ''}
+        </span>
+        <span className="app-shipment__actions">
+          <Button size="sm" variant="ghost" icon="file-text" onClick={() => go(`ventes/bl/${sh.number}`)}>Imprimer</Button>
+          {sh.status === 'to_prepare' && canSell && <>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={onCancel}>Annuler le BL</Button>
+            <Button size="sm" variant="primary" disabled={busy} onClick={onConfirm}>Confirmer le départ</Button>
+          </>}
+        </span>
+      </div>
+      <Table density="compact" rowKey={(l: Shipment['lines'][number]) => `${l.sku}-${l.lot}`} rows={sh.lines} columns={[
+        { key: 'sku', label: 'Référence', mono: true },
+        { key: 'name', label: 'Désignation', primary: true },
+        { key: 'lot', label: 'Lot', mono: true, render: (l: Shipment['lines'][number]) => l.lot ?? '—' },
+        { key: 'qty_requested', label: 'Demandé', align: 'right' as const, mono: true, render: (l: Shipment['lines'][number]) => qty(l.qty_requested) },
+        { key: 'qty_shipped', label: 'Parti', align: 'right' as const, mono: true, render: (l: Shipment['lines'][number]) =>
+          l.qty_shipped === null ? '—' : <span className={l.gap_reason ? 'app-warn' : undefined}>{qty(l.qty_shipped)}</span> },
+      ]} />
+      {gaps.length > 0 && <p className="app-warn app-small">Écart : {gaps.map((g) => `${g.sku}${g.lot ? ` lot ${g.lot}` : ''} ${qty(Number(g.qty_requested) - Number(g.qty_shipped))} non parti (${g.gap_reason})`).join(' ; ')}.
+        La quantité est revenue en reliquat sur la commande ; vérifiez le stock du dépôt.</p>}
+    </div>
+  );
+}
+
+function ConfirmShipmentForm({ sh, onClose, onDone }: { sh: Shipment; onClose: () => void; onDone: (o: OrderDetail) => void }) {
+  const [served, setServed] = React.useState<string[]>(sh.lines.map((l) => String(Number(l.qty_requested))));
+  const [reasons, setReasons] = React.useState<string[]>(sh.lines.map(() => ''));
+  const [error, setError] = React.useState<string | null>(null);
+  async function submit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.currentTarget)) as Record<string, string>;
+    const lines = sh.lines.map((l, i) => ({ sku: l.sku, lot: l.lot ?? undefined, qty: Number(served[i]!.replace(',', '.')) || 0, reason: reasons[i] || undefined }));
+    if (lines.some((l, i) => l.qty > Number(sh.lines[i]!.qty_requested))) { setError('Une quantité dépasse ce qui était demandé sur le bon.'); return; }
+    try {
+      onDone(await api<OrderDetail>(`/shipments/${sh.number}/confirm`, { json: {
+        lines, shippedOn: f.shippedOn || undefined, carrier: f.carrier || undefined, tracking: f.tracking || undefined } }));
+    } catch (err) { setError((err as Error).message); }
+  }
+  return (
+    <Panel title={`Confirmer le départ de ${sh.number}`} description="Saisissez ce qui est réellement parti. Ce qui manque revient en reliquat sur la commande, avec son motif."
+      onClose={onClose} footer={<><Button onClick={onClose}>Annuler</Button><Button variant="primary" type="submit" form="ship-form">Confirmer</Button></>}>
+      <form id="ship-form" className="app-stack" onSubmit={submit}>
+        {error && <Alert tone="negative">{error}</Alert>}
+        {sh.lines.map((l, i) => {
+          const short = (Number(served[i]!.replace(',', '.')) || 0) < Number(l.qty_requested);
+          return (
+            <div key={`${l.sku}-${l.lot}`} className="app-stack app-stack--tight">
+              <Input label={`${l.sku}${l.lot ? ` · lot ${l.lot}` : ''} · ${qty(l.qty_requested)} demandé`} inputMode="decimal" value={served[i]}
+                onChange={(e: React.ChangeEvent<HTMLInputElement>) => setServed(served.map((v, j) => (j === i ? e.target.value : v)))} />
+              {short && <Input label="Motif de l'écart" placeholder="Casse, manquant au dépôt…" value={reasons[i]}
+                onChange={(e: React.ChangeEvent<HTMLInputElement>) => setReasons(reasons.map((v, j) => (j === i ? e.target.value : v)))} />}
+            </div>);
+        })}
+        <Input name="shippedOn" type="date" label="Parti le" defaultValue={new Date().toISOString().slice(0, 10)} />
+        <Input name="carrier" label="Transporteur" defaultValue={sh.carrier ?? ''} />
+        <Input name="tracking" label="N° de suivi" />
+      </form>
+    </Panel>
+  );
+}
+
+function DepositForm({ o, onClose, onDone }: { o: OrderDetail; onClose: () => void; onDone: (o: OrderDetail) => void }) {
+  const [error, setError] = React.useState<string | null>(null);
+  async function submit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.currentTarget)) as Record<string, string>;
+    try { onDone(await api<OrderDetail>(`/orders/${o.number}/deposits`, { json: { amount: f.amount, method: f.method, receivedOn: f.receivedOn || undefined, bankRef: f.bankRef || undefined } })); }
+    catch (err) { setError((err as Error).message); }
+  }
+  return (
+    <Panel title={`Acompte sur ${o.number}`} description="Il sera déduit d'office de la facture." onClose={onClose}
+      footer={<><Button onClick={onClose}>Annuler</Button><Button variant="primary" type="submit" form="deposit-form">Enregistrer</Button></>}>
+      <form id="deposit-form" className="app-stack" onSubmit={submit}>
+        {error && <Alert tone="negative">{error}</Alert>}
+        <Input name="amount" label="Montant reçu (€)" defaultValue={o.deposit.missing.toFixed(2)} inputMode="decimal" required />
+        <Select name="method" label="Moyen" defaultValue="virement" options={[
+          { value: 'virement', label: 'Virement' }, { value: 'cheque', label: 'Chèque' }, { value: 'carte', label: 'Carte' }]} />
+        <Input name="bankRef" label="Référence bancaire" />
+        <Input name="receivedOn" type="date" label="Reçu le" defaultValue={new Date().toISOString().slice(0, 10)} />
+      </form>
+    </Panel>
+  );
+}
+
+function WaiverForm({ o, onClose, onDone }: { o: OrderDetail; onClose: () => void; onDone: (o: OrderDetail) => void }) {
+  const [error, setError] = React.useState<string | null>(null);
+  async function submit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.currentTarget)) as Record<string, string>;
+    try { onDone(await api<OrderDetail>(`/orders/${o.number}/deposit-waiver`, { json: { reason: f.reason } })); }
+    catch (err) { setError((err as Error).message); }
+  }
+  return (
+    <Panel title="Laisser partir sans l'acompte" description="Le motif et votre nom restent dans l'historique de la commande." onClose={onClose}
+      footer={<><Button onClick={onClose}>Annuler</Button><Button variant="primary" type="submit" form="waiver-form">Lever le blocage</Button></>}>
+      <form id="waiver-form" className="app-stack" onSubmit={submit}>
+        {error && <Alert tone="negative">{error}</Alert>}
+        <Textarea name="reason" label="Motif" required rows={3} placeholder="Client de confiance, virement annoncé…" />
+      </form>
+    </Panel>
   );
 }

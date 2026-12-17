@@ -11,9 +11,9 @@ import { applyFreeGoods, freeGoodsInfo } from '../free-goods.js';
 // → envois partiels (sortie de stock, reliquat) → facture des quantités envoyées → avoir → encaissement.
 // Chaque étape écrit son journal d'audit ; un montant n'est jamais saisi deux fois.
 
-const num = z.union([z.number(), z.string().regex(/^-?\d+([.,]\d+)?$/).transform((s) => Number(s.replace(',', '.')))]);
-const round2 = (n: number) => Math.round(n * 100) / 100;
-const lineAmount = (qty: number, price: number, discount: number) => round2(qty * price * (1 - discount / 100));
+export const num = z.union([z.number(), z.string().regex(/^-?\d+([.,]\d+)?$/).transform((s) => Number(s.replace(',', '.')))]);
+export const round2 = (n: number) => Math.round(n * 100) / 100;
+export const lineAmount = (qty: number, price: number, discount: number) => round2(qty * price * (1 - discount / 100));
 
 const lineInput = z.object({
   sku: z.string().min(1),
@@ -31,10 +31,12 @@ const orderInput = z.object({
   externalRef: z.string().optional(),
   requestedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   notes: z.string().optional(),
+  paymentTerm: z.string().optional(),
+  shippingAddress: z.string().max(400).optional(),
   lines: z.array(lineInput).min(1, 'au moins une ligne'),
 });
 
-async function audit(db: pg.PoolClient, entity: string, id: string, action: string, data?: unknown, from?: string, to?: string) {
+export async function audit(db: pg.PoolClient, entity: string, id: string, action: string, data?: unknown, from?: string, to?: string) {
   await db.query(`INSERT INTO audit_log (brand_id, actor_id, entity, entity_id, action, from_state, to_state, data)
                   VALUES (app_brand(), app_user(), $1, $2, $3, $4, $5, $6)`,
     [entity, id, action, from ?? null, to ?? null, data === undefined ? null : JSON.stringify(data)]);
@@ -44,15 +46,17 @@ async function audit(db: pg.PoolClient, entity: string, id: string, action: stri
 const vatFor = (country: string | null) => (!country || country === 'FR' ? 20 : 0);
 
 async function customer(db: pg.PoolClient, code: string) {
-  const c = (await db.query<{ id: string; code: string; name: string; country: string | null; channel_id: string | null; roles: string[]; blocked: boolean }>(
-    'SELECT id, code, name, country, channel_id, roles::text[] AS roles, blocked FROM parties WHERE code = $1', [code])).rows[0];
+  const c = (await db.query<{ id: string; code: string; name: string; country: string | null; channel_id: string | null; roles: string[]; blocked: boolean;
+    payment_term_id: string | null; shipping_address: string | null; billing_address: string | null }>(
+    `SELECT id, code, name, country, channel_id, roles::text[] AS roles, blocked, payment_term_id, shipping_address, billing_address
+     FROM parties WHERE code = $1`, [code])).rows[0];
   if (!c) throw new HttpError(404, `Client inconnu : ${code}`);
   if (!c.roles.some((r) => r === 'customer' || r === 'distributor')) throw new HttpError(400, `${code} n'est ni client ni distributeur`);
   if (c.blocked) throw new HttpError(409, `${c.name} est bloqué : aucune nouvelle commande`);
   return c;
 }
 
-async function warehouse(db: pg.PoolClient, code?: string) {
+export async function warehouse(db: pg.PoolClient, code?: string) {
   const r = code
     ? (await db.query<{ id: string }>('SELECT id FROM locations WHERE code = $1', [code])).rows[0]
     : (await db.query<{ id: string }>(`SELECT id FROM locations WHERE kind = 'warehouse' ORDER BY code LIMIT 1`)).rows[0];
@@ -69,6 +73,13 @@ async function channelFor(db: pg.PoolClient, code: string | undefined, fallback:
   if (fallback) return fallback;
   const r = (await db.query<{ id: string }>(`SELECT id FROM channels ORDER BY (code = 'FRANCE') DESC, code LIMIT 1`)).rows[0];
   if (!r) throw new HttpError(400, 'Aucun canal de vente');
+  return r.id;
+}
+
+async function termFor(db: pg.PoolClient, code: string | undefined, fallback: string | null) {
+  if (!code) return fallback;
+  const r = (await db.query<{ id: string }>('SELECT id FROM payment_terms WHERE code = $1', [code.toUpperCase()])).rows[0];
+  if (!r) throw new HttpError(404, `Conditions de paiement inconnues : ${code}`);
   return r.id;
 }
 
@@ -93,7 +104,7 @@ async function writeLines(db: pg.PoolClient, orderId: string, channelId: string,
   await applyFreeGoods(db, orderId);
 }
 
-async function lockOrder(db: pg.PoolClient, number: string) {
+export async function lockOrder(db: pg.PoolClient, number: string) {
   const o = (await db.query<{ id: string; status: string; location_id: string; party_id: string; number: string }>(
     'SELECT id, status::text AS status, location_id, party_id, number FROM sales_orders WHERE number = $1 FOR UPDATE', [number])).rows[0];
   if (!o) throw new HttpError(404, `Commande inconnue : ${number}`);
@@ -101,7 +112,7 @@ async function lockOrder(db: pg.PoolClient, number: string) {
 }
 
 // Réserve ce qui reste à servir sur chaque ligne, lot le plus ancien d'abord (péremption, puis fabrication).
-async function reserve(db: pg.PoolClient, orderId: string, locationId: string) {
+export async function reserve(db: pg.PoolClient, orderId: string, locationId: string) {
   const lines = (await db.query<{ id: string; product_id: string; todo: string }>(
     `SELECT l.id, l.product_id,
             l.qty - l.qty_shipped - l.qty_cancelled - COALESCE((SELECT SUM(qty) FROM stock_reservations r WHERE r.order_line_id = l.id), 0) AS todo
@@ -125,16 +136,37 @@ async function reserve(db: pg.PoolClient, orderId: string, locationId: string) {
   }
 }
 
-async function orderDetail(db: pg.PoolClient, number: string) {
+// Acompte attendu avant enlèvement : part « avant expédition » des conditions de paiement, sur le TTC de la commande.
+// Reçu = acomptes encaissés sur la commande + paiements affectés à ses factures.
+export async function depositStatus(db: pg.PoolClient, orderId: string, totalGross: number) {
+  const r = (await db.query<{ pct: string | null; received: string; waived_at: string | null; waiver: string | null }>(
+    `SELECT (SELECT SUM(i.percent) FROM payment_term_installments i WHERE i.term_id = o.payment_term_id AND i.before_shipment) AS pct,
+            COALESCE((SELECT SUM(amount) FROM payments p WHERE p.order_id = o.id), 0)
+            + COALESCE((SELECT SUM(a.amount) FROM payment_allocations a JOIN invoices i ON i.id = a.invoice_id JOIN payments p ON p.id = a.payment_id
+                        WHERE i.order_id = o.id AND p.order_id IS DISTINCT FROM o.id), 0) AS received,
+            o.deposit_waived_at AS waived_at, o.deposit_waiver AS waiver
+     FROM sales_orders o WHERE o.id = $1`, [orderId])).rows[0]!;
+  const percent = Number(r.pct ?? 0);
+  const required = round2(totalGross * percent / 100);
+  const received = round2(Number(r.received));
+  return { percent, required, received, missing: Math.max(0, round2(required - received)),
+    waived: r.waived_at ? { at: r.waived_at, reason: r.waiver } : null,
+    blocking: percent > 0 && received + 0.005 < required && !r.waived_at };
+}
+
+export async function orderDetail(db: pg.PoolClient, number: string) {
   const o = (await db.query(
     `SELECT o.id, o.number, o.status::text AS status, o.ordered_on, o.requested_on, o.external_ref, o.notes, o.confirmed_at,
-            p.code AS customer, p.name AS customer_name, p.country, c.code AS channel, l.code AS location, u.name AS salesperson, o.location_id
+            p.code AS customer, p.name AS customer_name, p.country, c.code AS channel, l.code AS location, u.name AS salesperson, o.location_id,
+            o.shipping_address, t.code AS payment_term, t.label AS payment_term_label
      FROM sales_orders o JOIN parties p ON p.id = o.party_id LEFT JOIN channels c ON c.id = o.channel_id
-     LEFT JOIN locations l ON l.id = o.location_id LEFT JOIN users u ON u.id = o.salesperson_id WHERE o.number = $1`, [number])).rows[0];
+     LEFT JOIN locations l ON l.id = o.location_id LEFT JOIN users u ON u.id = o.salesperson_id
+     LEFT JOIN payment_terms t ON t.id = o.payment_term_id WHERE o.number = $1`, [number])).rows[0];
   if (!o) throw new HttpError(404, `Commande inconnue : ${number}`);
   const lines = (await db.query(
     `SELECT l.seq, p.sku, p.name, fr.id AS free_rule_id, fr.name AS free_rule, l.qty, l.qty_shipped, l.qty_cancelled, l.unit_price, l.discount_percent, l.is_free, l.vat_rate,
             COALESCE((SELECT SUM(qty) FROM stock_reservations r WHERE r.order_line_id = l.id), 0) AS qty_reserved,
+            COALESCE((SELECT SUM(qty) FROM stock_reservations r WHERE r.order_line_id = l.id AND r.shipment_line_id IS NOT NULL), 0) AS qty_preparing,
             COALESCE((SELECT SUM(available) FROM stock_available a WHERE a.product_id = l.product_id AND a.location_id = $2), 0) AS available,
             COALESCE((SELECT SUM(il.qty) FROM invoice_lines il JOIN shipment_lines sl ON sl.id = il.shipment_line_id WHERE sl.order_line_id = l.id), 0) AS qty_invoiced
      FROM sales_order_lines l JOIN products p ON p.id = l.product_id LEFT JOIN free_goods_rules fr ON fr.id = l.free_rule_id
@@ -147,49 +179,67 @@ async function orderDetail(db: pg.PoolClient, number: string) {
         qty_backorder: Math.max(0, open - Number(l.qty_reserved)) };
     });
   const shipments = (await db.query(
-    `SELECT s.number, s.shipped_on, s.status,
-            json_agg(json_build_object('sku', p.sku, 'lot', lo.code, 'qty', sl.qty_shipped) ORDER BY ol.seq, lo.expires_on NULLS LAST, lo.code) AS lines
+    `SELECT s.number, s.status, s.shipped_on, s.created_at, s.carrier, s.tracking,
+            json_agg(json_build_object('sku', p.sku, 'name', p.name, 'lot', lo.code, 'qty_requested', sl.qty_requested,
+                                       'qty', COALESCE(sl.qty_shipped, sl.qty_requested), 'qty_shipped', sl.qty_shipped, 'gap_reason', sl.gap_reason)
+                     ORDER BY ol.seq, lo.expires_on NULLS LAST, lo.code) AS lines
      FROM shipments s JOIN shipment_lines sl ON sl.shipment_id = s.id JOIN sales_order_lines ol ON ol.id = sl.order_line_id
      JOIN products p ON p.id = ol.product_id LEFT JOIN lots lo ON lo.id = sl.lot_id
      WHERE s.order_id = $1 GROUP BY s.id ORDER BY s.created_at`, [o.id])).rows;
   const invoices = (await db.query(
     `SELECT i.number, i.issued_on, i.due_on, i.total_net, i.total_gross, b.balance FROM invoices i JOIN invoice_balances b ON b.invoice_id = i.id
      WHERE i.order_id = $1 ORDER BY i.issued_on, i.number`, [o.id])).rows;
+  const deposits = (await db.query(
+    `SELECT p.received_on, p.amount, p.method, p.bank_ref, b.unallocated FROM payments p JOIN payment_balances b ON b.payment_id = p.id
+     WHERE p.order_id = $1 ORDER BY p.received_on`, [o.id])).rows;
   const { id: _id, location_id: _loc, ...head } = o;
   const totalNet = round2(lines.reduce((s, l) => s + l.amount_net, 0));
   const totalTax = round2(lines.reduce((s, l) => s + l.amount_net * Number(l.vat_rate) / 100, 0));
   const toInvoice = (await db.query<{ n: string }>(
     `SELECT COUNT(*) AS n FROM shipment_lines sl JOIN shipments s ON s.id = sl.shipment_id
-     WHERE s.order_id = $1 AND NOT EXISTS (SELECT 1 FROM invoice_lines il WHERE il.shipment_line_id = sl.id)`, [o.id])).rows[0]!.n;
-  return { ...head, total_net: totalNet, total_tax: totalTax, total_gross: round2(totalNet + totalTax),
-    to_invoice: Number(toInvoice) > 0, lines, shipments, invoices, free_goods: await freeGoodsInfo(db, o.id) };
+     WHERE s.order_id = $1 AND s.status = 'shipped' AND sl.qty_shipped > 0
+       AND NOT EXISTS (SELECT 1 FROM invoice_lines il WHERE il.shipment_line_id = sl.id)`, [o.id])).rows[0]!.n;
+  const totalGross = round2(totalNet + totalTax);
+  return { ...head, total_net: totalNet, total_tax: totalTax, total_gross: totalGross,
+    to_invoice: Number(toInvoice) > 0, lines, shipments, invoices, deposits,
+    deposit: await depositStatus(db, o.id, totalGross), free_goods: await freeGoodsInfo(db, o.id) };
 }
 
-async function invoiceDetail(db: pg.PoolClient, number: string) {
+export async function invoiceDetail(db: pg.PoolClient, number: string) {
   const i = (await db.query(
     `SELECT i.id, i.number, i.issued_on, i.due_on, i.total_net, i.total_tax, i.total_gross, i.currency, b.credited, b.paid, b.balance,
-            p.code AS customer, p.name AS customer_name, o.number AS order_number
+            p.code AS customer, p.name AS customer_name, p.country AS customer_country, p.vat_number AS customer_vat,
+            p.billing_address AS customer_address, o.number AS order_number, o.external_ref AS order_ref, o.ordered_on AS order_date,
+            o.shipping_address, t.label AS payment_term_label
      FROM invoices i JOIN invoice_balances b ON b.invoice_id = i.id JOIN parties p ON p.id = i.party_id
-     LEFT JOIN sales_orders o ON o.id = i.order_id WHERE i.number = $1`, [number])).rows[0];
+     LEFT JOIN sales_orders o ON o.id = i.order_id LEFT JOIN payment_terms t ON t.id = o.payment_term_id WHERE i.number = $1`, [number])).rows[0];
   if (!i) throw new HttpError(404, `Facture inconnue : ${number}`);
   const lines = (await db.query(
-    `SELECT p.sku, COALESCE(il.description, p.name) AS name, lo.code AS lot, il.qty, il.unit_price, il.discount_percent, il.vat_rate, il.amount_net
+    `SELECT p.sku, COALESCE(il.description, p.name) AS name, lo.code AS lot, il.qty, il.unit_price, il.discount_percent, il.vat_rate, il.amount_net,
+            s.number AS shipment
      FROM invoice_lines il LEFT JOIN products p ON p.id = il.product_id LEFT JOIN shipment_lines sl ON sl.id = il.shipment_line_id
-     LEFT JOIN lots lo ON lo.id = sl.lot_id WHERE il.invoice_id = $1 ORDER BY p.sku, lo.code`, [i.id])).rows;
+     LEFT JOIN shipments s ON s.id = sl.shipment_id LEFT JOIN sales_order_lines ol ON ol.id = sl.order_line_id
+     LEFT JOIN lots lo ON lo.id = sl.lot_id WHERE il.invoice_id = $1 ORDER BY ol.seq NULLS LAST, p.sku, lo.code`, [i.id])).rows;
   const creditNotes = (await db.query('SELECT number, issued_on, reason, total_net, total_gross FROM credit_notes WHERE invoice_id = $1 ORDER BY number', [i.id])).rows;
   const payments = (await db.query(
-    `SELECT pm.received_on, a.amount, pm.method, pm.bank_ref FROM payment_allocations a JOIN payments pm ON pm.id = a.payment_id
+    `SELECT pm.received_on, a.amount, pm.method, pm.bank_ref, (pm.order_id IS NOT NULL) AS deposit FROM payment_allocations a JOIN payments pm ON pm.id = a.payment_id
      WHERE a.invoice_id = $1 ORDER BY pm.received_on`, [i.id])).rows;
+  const installments = (await db.query('SELECT seq, due_on, amount FROM invoice_installments WHERE invoice_id = $1 ORDER BY seq', [i.id])).rows;
+  const vat = (await db.query(
+    `SELECT vat_rate, SUM(amount_net) AS base FROM invoice_lines WHERE invoice_id = $1 GROUP BY vat_rate ORDER BY vat_rate DESC`, [i.id])).rows
+    .map((r) => ({ rate: Number(r.vat_rate), base: round2(Number(r.base)), tax: round2(Number(r.base) * Number(r.vat_rate) / 100) }));
+  const shipments = [...new Set(lines.map((l) => l.shipment).filter(Boolean))];
   const { id: _id, ...head } = i;
   const status = Number(i.balance) <= 0 ? 'paid' : i.due_on && new Date(i.due_on) < new Date(new Date().toDateString()) ? 'overdue' : 'open';
-  return { ...head, status, lines, credit_notes: creditNotes, payments };
+  return { ...head, status, lines, vat, shipments, installments, credit_notes: creditNotes, payments };
 }
 
 export function registerSales(app: FastifyInstance, { ctx, need }: Guards) {
   // Clients pour la saisie de commande.
   app.get('/customers', { preHandler: need('view', 'sales') }, async (req) =>
     withContext(ctx(req), async (db) => (await db.query(
-      `SELECT p.code, p.name, p.country, c.code AS channel, p.blocked FROM parties p LEFT JOIN channels c ON c.id = p.channel_id
+      `SELECT p.code, p.name, p.country, c.code AS channel, p.blocked, t.code AS payment_term, p.shipping_address, p.billing_address, p.vat_number
+       FROM parties p LEFT JOIN channels c ON c.id = p.channel_id LEFT JOIN payment_terms t ON t.id = p.payment_term_id
        WHERE p.roles && '{customer,distributor}'::party_role[] ORDER BY p.name`)).rows));
 
   // Disponible par article dans un entrepôt, avec le prix du canal : ce que la saisie affiche ligne à ligne.
@@ -233,9 +283,11 @@ export function registerSales(app: FastifyInstance, { ctx, need }: Guards) {
       const seller = (await db.query<{ user_id: string }>(
         `SELECT user_id FROM party_assignments WHERE party_id = $1 AND role = 'commercial' LIMIT 1`, [c.id])).rows[0]?.user_id;
       const o = (await db.query<{ id: string; number: string }>(
-        `INSERT INTO sales_orders (brand_id, number, party_id, channel_id, location_id, external_ref, requested_on, notes, salesperson_id, created_by)
-         VALUES (app_brand(), next_number('sales_order', 'CD'), $1, $2, $3, $4, $5, $6, COALESCE($7, app_user()), app_user()) RETURNING id, number`,
-        [c.id, ch, loc, b.externalRef ?? null, b.requestedOn ?? null, b.notes ?? null, seller ?? null])).rows[0]!;
+        `INSERT INTO sales_orders (brand_id, number, party_id, channel_id, location_id, external_ref, requested_on, notes, salesperson_id, created_by,
+                                   payment_term_id, shipping_address)
+         VALUES (app_brand(), next_number('sales_order', 'CD'), $1, $2, $3, $4, $5, $6, COALESCE($7, app_user()), app_user(), $8, $9) RETURNING id, number`,
+        [c.id, ch, loc, b.externalRef ?? null, b.requestedOn ?? null, b.notes ?? null, seller ?? null,
+         await termFor(db, b.paymentTerm, c.payment_term_id), b.shippingAddress ?? c.shipping_address ?? c.billing_address])).rows[0]!;
       await writeLines(db, o.id, ch, vatFor(c.country), b.lines, canSetPrice);
       await audit(db, 'sales_order', o.id, 'create', undefined, undefined, 'draft');
       return orderDetail(db, o.number);
@@ -252,8 +304,10 @@ export function registerSales(app: FastifyInstance, { ctx, need }: Guards) {
       if (o.status !== 'draft') throw new HttpError(409, 'Commande déjà confirmée : elle ne se modifie plus');
       const c = await customer(db, b.customer);
       const ch = await channelFor(db, b.channel, c.channel_id);
-      await db.query(`UPDATE sales_orders SET party_id = $2, channel_id = $3, location_id = $4, external_ref = $5, requested_on = $6, notes = $7 WHERE id = $1`,
-        [o.id, c.id, ch, await warehouse(db, b.location), b.externalRef ?? null, b.requestedOn ?? null, b.notes ?? null]);
+      await db.query(`UPDATE sales_orders SET party_id = $2, channel_id = $3, location_id = $4, external_ref = $5, requested_on = $6, notes = $7,
+                        payment_term_id = $8, shipping_address = $9 WHERE id = $1`,
+        [o.id, c.id, ch, await warehouse(db, b.location), b.externalRef ?? null, b.requestedOn ?? null, b.notes ?? null,
+         await termFor(db, b.paymentTerm, c.payment_term_id), b.shippingAddress ?? c.shipping_address ?? c.billing_address]);
       await writeLines(db, o.id, ch, vatFor(c.country), b.lines, canSetPrice);
       await audit(db, 'sales_order', o.id, 'update');
       return orderDetail(db, o.number);
@@ -304,65 +358,13 @@ export function registerSales(app: FastifyInstance, { ctx, need }: Guards) {
       return orderDetail(db, o.number);
     }));
 
-  // Envoi : sort du stock ce qui est réservé (tout, ou les quantités demandées). On réessaie d'abord de
-  // réserver le reliquat, au cas où du stock est arrivé depuis.
-  app.post('/orders/:number/ship', { preHandler: need('edit', 'sales') }, async (req, reply) => {
-    const b = z.object({ lines: z.array(z.object({ sku: z.string(), qty: num.refine((x) => x > 0) })).optional(),
-      shippedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() }).parse(req.body ?? {});
-    const detail = await withContext(ctx(req), async (db) => {
-      const o = await lockOrder(db, (req.params as { number: string }).number);
-      if (!['confirmed', 'in_progress'].includes(o.status)) throw new HttpError(409, 'Seule une commande confirmée peut être expédiée');
-      await reserve(db, o.id, o.location_id);
-      const resv = (await db.query<{ id: string; order_line_id: string; lot_id: string | null; qty: string; sku: string; product_id: string }>(
-        `SELECT r.id, r.order_line_id, r.lot_id, r.qty, p.sku, r.product_id FROM stock_reservations r
-         JOIN sales_order_lines l ON l.id = r.order_line_id JOIN products p ON p.id = l.product_id
-         LEFT JOIN lots lo ON lo.id = r.lot_id
-         WHERE l.order_id = $1 ORDER BY l.seq, lo.expires_on NULLS LAST, lo.produced_on NULLS LAST, lo.code NULLS LAST`, [o.id])).rows;
-      const wanted = b.lines ? new Map(b.lines.map((l) => [l.sku, l.qty])) : null;
-      if (wanted) {
-        for (const [sku, q] of wanted) {
-          const have = resv.filter((r) => r.sku === sku).reduce((s, r) => s + Number(r.qty), 0);
-          if (have < q) throw new HttpError(409, `${sku} : ${q} demandé, ${have} disponible pour cette commande`);
-        }
-      }
-      if (!resv.length) throw new HttpError(409, 'Rien à expédier : aucun stock réservé pour cette commande');
-      const s = (await db.query<{ id: string; number: string }>(
-        `INSERT INTO shipments (brand_id, number, order_id, location_id, status, shipped_on)
-         VALUES (app_brand(), next_number('shipment', 'BL'), $1, $2, 'confirmed', COALESCE($3::date, CURRENT_DATE)) RETURNING id, number`,
-        [o.id, o.location_id, b.shippedOn ?? null])).rows[0]!;
-      let sent = 0;
-      for (const r of resv) {
-        let take = Number(r.qty);
-        if (wanted) {
-          const left = wanted.get(r.sku) ?? 0;
-          take = Math.min(take, left);
-          wanted.set(r.sku, left - take);
-        }
-        if (take <= 0) continue;
-        await db.query(`INSERT INTO shipment_lines (brand_id, shipment_id, order_line_id, lot_id, qty_requested, qty_shipped)
-                        VALUES (app_brand(), $1, $2, $3, $4, $4)`, [s.id, r.order_line_id, r.lot_id, take]);
-        await db.query(`INSERT INTO stock_movements (brand_id, product_id, location_id, lot_id, qty, kind, source_type, source_id, created_by)
-                        VALUES (app_brand(), $1, $2, $3, $4, 'shipment', 'shipment', $5, app_user())`, [r.product_id, o.location_id, r.lot_id, -take, s.id]);
-        await db.query('UPDATE sales_order_lines SET qty_shipped = qty_shipped + $2 WHERE id = $1', [r.order_line_id, take]);
-        if (take === Number(r.qty)) await db.query('DELETE FROM stock_reservations WHERE id = $1', [r.id]);
-        else await db.query('UPDATE stock_reservations SET qty = qty - $2 WHERE id = $1', [r.id, take]);
-        sent += take;
-      }
-      if (!sent) throw new HttpError(409, 'Rien à expédier');
-      const open = (await db.query<{ n: string }>('SELECT COUNT(*) AS n FROM sales_order_lines WHERE order_id = $1 AND qty > qty_shipped + qty_cancelled', [o.id])).rows[0]!.n;
-      const status = Number(open) ? 'in_progress' : 'closed';
-      await db.query('UPDATE sales_orders SET status = $2 WHERE id = $1', [o.id, status]);
-      await audit(db, 'shipment', s.id, 'ship', { order: o.number }, o.status, status);
-      return orderDetail(db, o.number);
-    });
-    return reply.code(201).send(detail);
-  });
-
   // Annuler : un devis ou une commande non expédiée est annulé ; sinon on solde le reliquat.
   app.post('/orders/:number/cancel', { preHandler: need('edit', 'sales') }, async (req) =>
     withContext(ctx(req), async (db) => {
       const o = await lockOrder(db, (req.params as { number: string }).number);
       if (['closed', 'cancelled'].includes(o.status)) throw new HttpError(409, 'Commande déjà soldée');
+      const preparing = (await db.query<{ number: string }>(`SELECT number FROM shipments WHERE order_id = $1 AND status = 'to_prepare'`, [o.id])).rows[0];
+      if (preparing) throw new HttpError(409, `Le bon ${preparing.number} est en préparation au dépôt : confirmez-le ou annulez-le d'abord`);
       await db.query('DELETE FROM stock_reservations WHERE order_line_id IN (SELECT id FROM sales_order_lines WHERE order_id = $1)', [o.id]);
       await db.query('UPDATE sales_order_lines SET qty_cancelled = qty - qty_shipped WHERE order_id = $1', [o.id]);
       const shipped = Number((await db.query<{ n: string }>('SELECT COALESCE(SUM(qty_shipped), 0) AS n FROM sales_order_lines WHERE order_id = $1', [o.id])).rows[0]!.n);
@@ -371,40 +373,6 @@ export function registerSales(app: FastifyInstance, { ctx, need }: Guards) {
       await audit(db, 'sales_order', o.id, 'cancel', undefined, o.status, status);
       return orderDetail(db, o.number);
     }));
-
-  // Facturer : tout ce qui a été envoyé et pas encore facturé, au prix de la commande.
-  app.post('/orders/:number/invoice', { preHandler: need('edit', 'invoicing') }, async (req, reply) => {
-    const detail = await withContext(ctx(req), async (db) => {
-      const o = await lockOrder(db, (req.params as { number: string }).number);
-      const lines = (await db.query<{ id: string; product_id: string; qty_shipped: string; unit_price: string; discount_percent: string; vat_rate: string }>(
-        `SELECT sl.id, ol.product_id, sl.qty_shipped, ol.unit_price, ol.discount_percent, ol.vat_rate
-         FROM shipment_lines sl JOIN shipments s ON s.id = sl.shipment_id JOIN sales_order_lines ol ON ol.id = sl.order_line_id
-         WHERE s.order_id = $1 AND NOT EXISTS (SELECT 1 FROM invoice_lines il WHERE il.shipment_line_id = sl.id)
-         ORDER BY ol.seq`, [o.id])).rows;
-      if (!lines.length) throw new HttpError(409, 'Rien à facturer : aucun envoi en attente de facture');
-      const days = Number((await db.query<{ d: string | null }>(
-        `SELECT MAX(i.days) AS d FROM parties p JOIN payment_term_installments i ON i.term_id = p.payment_term_id WHERE p.id = $1`, [o.party_id])).rows[0]?.d ?? 30);
-      const inv = (await db.query<{ id: string; number: string }>(
-        `INSERT INTO invoices (brand_id, number, party_id, order_id, status, due_on, created_by)
-         VALUES (app_brand(), next_number('invoice', 'FA'), $1, $2, 'issued', CURRENT_DATE + $3::int, app_user()) RETURNING id, number`,
-        [o.party_id, o.id, days])).rows[0]!;
-      const byRate = new Map<number, number>();
-      let net = 0;
-      for (const l of lines) {
-        const amount = lineAmount(Number(l.qty_shipped), Number(l.unit_price), Number(l.discount_percent));
-        await db.query(`INSERT INTO invoice_lines (brand_id, invoice_id, shipment_line_id, product_id, qty, unit_price, discount_percent, vat_rate, amount_net)
-                        VALUES (app_brand(), $1, $2, $3, $4, $5, $6, $7, $8)`,
-          [inv.id, l.id, l.product_id, l.qty_shipped, l.unit_price, l.discount_percent, l.vat_rate, amount]);
-        net += amount;
-        byRate.set(Number(l.vat_rate), (byRate.get(Number(l.vat_rate)) ?? 0) + amount);
-      }
-      const tax = round2([...byRate].reduce((s, [rate, base]) => s + round2(base * rate / 100), 0));
-      await db.query('UPDATE invoices SET total_net = $2, total_tax = $3, total_gross = $4 WHERE id = $1', [inv.id, round2(net), tax, round2(net + tax)]);
-      await audit(db, 'invoice', inv.id, 'issue', { order: o.number, total_net: round2(net) });
-      return invoiceDetail(db, inv.number);
-    });
-    return reply.code(201).send(detail);
-  });
 
   app.get('/invoices', { preHandler: need('view', 'invoicing') }, async (req) => {
     const q = z.object({ open: z.enum(['true', 'false']).optional(), customer: z.string().optional() }).parse(req.query);
