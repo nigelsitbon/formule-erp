@@ -16,7 +16,8 @@
     "migrate:dev": "tsx src/db/migrate.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p web/tsconfig.json",
     "test": "vitest run",
-    "bible": "NODE_PATH=$(npm root -g) node scripts/bible-pdf.mjs"
+    "bible": "NODE_PATH=$(npm root -g) node scripts/bible-pdf.mjs",
+    "demo": "tsx scripts/demo-parcours.ts"
   },
   "dependencies": {
     "@fastify/cookie": "^11.1.5",

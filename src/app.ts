@@ -20,6 +20,7 @@ import { registerSettings } from './routes/settings.js';
 import { registerBoms } from './routes/boms.js';
 import { KINDS, loadSettings, nextCode, saveSettings } from './brand-settings.js';
 import { registerSales } from './routes/sales.js';
+import { registerFulfilment } from './routes/fulfilment.js';
 import { registerFreeGoods } from './routes/free-goods.js';
 import { registerReprise, repriseAvailable } from './routes/reprise.js';
 
@@ -133,6 +134,7 @@ export function buildApp(opts: AppOptions) {
       await db.query(`INSERT INTO channels (brand_id, code, name) VALUES
         ($1, 'FRANCE', 'France B2B'), ($1, 'EXPORT', 'Export distributeurs'), ($1, 'WEB', 'E-commerce')`, [brandId]);
       await db.query(`INSERT INTO locations (brand_id, code, name, kind) VALUES ($1, 'DEPOT', 'Entrepôt principal', 'warehouse')`, [brandId]);
+      await db.query('SELECT seed_default_payment_terms($1)', [brandId]);
       await db.query(`INSERT INTO audit_log (brand_id, actor_id, entity, entity_id, action) VALUES ($1, $2, 'brand', $1, 'signup')`,
         [brandId, userId]);
       await logAuthEvent(db, 'login', req, userId, body.email.toLowerCase());
@@ -333,7 +335,7 @@ export function buildApp(opts: AppOptions) {
   app.get('/settings/brand', { preHandler: auth }, async (req) =>
     withContext(ctx(req), async (db) => {
       const s = await loadSettings(db);
-      return allows(req.access!.permissions, 'costs', 'view') ? s : { codification: s.codification };
+      return allows(req.access!.permissions, 'costs', 'view') ? s : { codification: s.codification, company: s.company };
     }));
 
   app.put('/settings/brand', { preHandler: need('edit', 'settings') }, async (req) =>
@@ -348,22 +350,34 @@ export function buildApp(opts: AppOptions) {
     currency: z.string().length(3).default('EUR'),
     channelCode: z.string().optional(),
     email: z.string().email().optional(),
+    vatNumber: z.string().max(20).optional(),
+    paymentTerm: z.string().optional(),
+    billingAddress: z.string().max(400).optional(),
+    shippingAddress: z.string().max(400).optional(),
   });
 
   app.get('/parties', { preHandler: need('view', 'sales', 'purchasing', 'production') }, async (req) =>
     withContext(ctx(req), async (db) =>
-      (await db.query(`SELECT p.id, p.code, p.name, p.roles, p.country, p.currency, c.code AS channel
-                       FROM parties p LEFT JOIN channels c ON c.id = p.channel_id ORDER BY p.code`)).rows));
+      (await db.query(`SELECT p.id, p.code, p.name, p.roles, p.country, p.currency, c.code AS channel, t.code AS payment_term,
+                              p.vat_number, p.billing_address, p.shipping_address
+                       FROM parties p LEFT JOIN channels c ON c.id = p.channel_id LEFT JOIN payment_terms t ON t.id = p.payment_term_id
+                       ORDER BY p.code`)).rows));
 
   app.post('/parties', { preHandler: need('edit', 'sales', 'purchasing') }, async (req, reply) => {
     const p = partySchema.parse(req.body);
-    const row = await withContext(ctx(req), async (db) =>
-      (await db.query(
-        `INSERT INTO parties (brand_id, code, name, roles, country, currency, channel_id, email)
+    const row = await withContext(ctx(req), async (db) => {
+      const term = p.paymentTerm
+        ? (await db.query<{ id: string }>('SELECT id FROM payment_terms WHERE code = $1', [p.paymentTerm.toUpperCase()])).rows[0]?.id
+        : null;
+      if (p.paymentTerm && !term) throw new HttpError(404, `Conditions de paiement inconnues : ${p.paymentTerm}`);
+      return (await db.query(
+        `INSERT INTO parties (brand_id, code, name, roles, country, currency, channel_id, email, vat_number, payment_term_id, billing_address, shipping_address)
          VALUES (app_brand(), $1, $2, $3::party_role[], $4, $5,
-                 (SELECT id FROM channels WHERE code = $6), $7)
+                 (SELECT id FROM channels WHERE code = $6), $7, $8, $9, $10, $11)
          RETURNING id, code, name, roles`,
-        [p.code, p.name, p.roles, p.country ?? null, p.currency, p.channelCode ?? null, p.email ?? null])).rows[0]);
+        [p.code, p.name, p.roles, p.country?.toUpperCase() ?? null, p.currency, p.channelCode ?? null, p.email ?? null,
+         p.vatNumber ?? null, term, p.billingAddress ?? null, p.shippingAddress ?? null])).rows[0];
+    });
     return reply.code(201).send(row);
   });
 
@@ -372,6 +386,7 @@ export function buildApp(opts: AppOptions) {
   registerImports(app, { auth, ctx, need });
   registerSettings(app, { auth, ctx, need });
   registerSales(app, { auth, ctx, need });
+  registerFulfilment(app, { auth, ctx, need });
   registerBoms(app, { auth, ctx, need });
   registerFreeGoods(app, { auth, ctx, need });
   registerReprise(app, { auth, ctx, need });

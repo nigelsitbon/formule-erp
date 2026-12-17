@@ -96,7 +96,7 @@ describe('circuit de vente', () => {
     const o = await ok('POST', '/orders/CD-000001/ship', { lines: [{ sku: 'SN100', qty: 30 }, { sku: 'HA30', qty: 5 }] });
     expect(o.status).toBe('in_progress');
     expect(o.shipments).toHaveLength(1);
-    const lots = o.shipments[0].lines.filter((l: { sku: string }) => l.sku === 'SN100');
+    const lots = o.shipments[0].lines.filter((l: { sku: string }) => l.sku === 'SN100').map(({ sku, lot, qty }: { sku: string; lot: string; qty: number }) => ({ sku, lot, qty: Number(qty) }));
     expect(lots).toEqual([{ sku: 'SN100', lot: 'L-B', qty: 20 }, { sku: 'SN100', lot: 'L-A', qty: 10 }]);
     const stock = await ok('GET', '/stock?sku=SN100');
     expect(stock.map((s: { lot: string; qty: string }) => [s.lot, Number(s.qty)])).toEqual([['L-A', 20]]);

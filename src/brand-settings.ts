@@ -27,6 +27,19 @@ export const settingsSchema = z.object({
     quoteWarningDays: z.number().int().min(0).max(365),
   }),
   pricing: z.object({ channels: z.record(z.string(), channelRule) }),
+  // Identité de la société, imprimée sur les bons de livraison et les factures (mentions obligatoires).
+  company: z.object({
+    legalName: z.string().max(120),
+    address: z.string().max(400),
+    siren: z.string().max(20),
+    vatNumber: z.string().max(20),
+    legalForm: z.string().max(80),
+    rcs: z.string().max(80),
+    iban: z.string().max(40),
+    bic: z.string().max(15),
+    email: z.string().max(120),
+    phone: z.string().max(30),
+  }),
 });
 export type BrandSettings = z.infer<typeof settingsSchema>;
 
@@ -45,6 +58,7 @@ export const DEFAULTS: BrandSettings = {
   },
   costing: { reference: 'cheapest', includeScrap: true, defaultBatch: 5000, quoteWarningDays: 30 },
   pricing: { channels: {} },
+  company: { legalName: '', address: '', siren: '', vatNumber: '', legalForm: '', rcs: '', iban: '', bic: '', email: '', phone: '' },
 };
 
 function merge<T>(base: T, over: unknown): T {

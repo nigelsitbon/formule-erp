@@ -148,3 +148,51 @@ select.app-cell { appearance: auto; }
 @supports (animation-timeline: scroll()) {
   .app-entry { mask-image: linear-gradient(to right, #000 calc(100% - var(--fm-fade-end)), transparent); animation: fm-edge-fade-end linear both; animation-timeline: scroll(self inline); }
 }
+
+/* ------------------------------------------------------------------ Bons de livraison sur la fiche commande */
+.app-prewrap { white-space: pre-line; }
+.app-stack--tight { gap: var(--space-2); }
+.app-shipment { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3) var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-md, 8px); background: var(--surface); }
+.app-shipment__head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); }
+.app-shipment__actions { margin-left: auto; display: flex; flex-wrap: wrap; gap: var(--space-2); }
+
+/* ------------------------------------------------------------------ Documents imprimables (BL, facture) */
+.app-doc__toolbar { justify-content: space-between; }
+.app-doc { background: #fff; color: #000; max-width: 210mm; width: 100%; margin: 0 auto; padding: 14mm 14mm 10mm; box-shadow: 0 1px 3px rgb(0 0 0 / 0.12);
+  display: flex; flex-direction: column; gap: 8mm; font-size: 10pt; line-height: 1.4; }
+.app-doc h1 { font-size: 18pt; margin: 0; font-weight: 600; letter-spacing: 0.01em; }
+.app-doc__head { display: flex; justify-content: space-between; gap: 10mm; }
+.app-doc__seller, .app-doc__title, .app-doc__parties > div { display: flex; flex-direction: column; gap: 1mm; }
+.app-doc__title { text-align: right; align-items: flex-end; }
+.app-doc__parties { display: grid; grid-template-columns: 1fr 1fr; gap: 10mm; }
+.app-doc__parties > div:first-child { border: 1px solid #bbb; padding: 3mm 4mm; border-radius: 2mm; }
+.app-doc__label { font-size: 8pt; text-transform: uppercase; letter-spacing: 0.06em; color: #555; }
+.app-doc__table { width: 100%; border-collapse: collapse; }
+.app-doc__table th { font-size: 8pt; text-transform: uppercase; letter-spacing: 0.04em; color: #555; text-align: left; border-bottom: 1px solid #000; padding: 1.5mm 1.5mm; }
+.app-doc__table td { padding: 1.5mm; border-bottom: 1px solid #ddd; vertical-align: top; }
+.app-doc__table tfoot td { border-bottom: 0; border-top: 1px solid #000; font-weight: 600; }
+.app-doc .is-right { text-align: right; }
+.app-doc__tick { width: 18mm; border-left: 1px solid #ddd; }
+.app-doc__gap { color: #7a4d00; font-size: 9pt; }
+.app-doc__totals { display: flex; justify-content: flex-end; }
+.app-doc__totals table { min-width: 75mm; border-collapse: collapse; }
+.app-doc__totals td { padding: 1mm 1.5mm; }
+.app-doc__totals .is-strong td { font-weight: 600; border-top: 1px solid #000; }
+.app-doc__terms { display: flex; flex-direction: column; gap: 2mm; font-size: 9pt; }
+.app-doc__terms p { margin: 0; }
+.app-doc__sign { display: grid; grid-template-columns: 1fr 1fr; gap: 10mm; }
+.app-doc__sign > div { border-top: 1px solid #999; padding-top: 2mm; min-height: 22mm; font-size: 9pt; color: #555; }
+.app-doc__footer { margin-top: auto; border-top: 1px solid #ccc; padding-top: 2mm; font-size: 8pt; color: #555; text-align: center; }
+
+@media print {
+  @page { size: A4; margin: 0; }
+  .app-noprint, .fm-app__nav { display: none !important; }
+  .fm-app, .fm-app__frame, .fm-app__main, .app-page { display: block !important; padding: 0 !important; margin: 0 !important; background: #fff !important; }
+  .app-doc { box-shadow: none; max-width: none; min-height: 297mm; }
+}
+@media (max-width: 640px) {
+  .app-doc { padding: 6mm; font-size: 9pt; }
+  .app-doc__head, .app-doc__parties { grid-template-columns: 1fr; flex-direction: column; }
+  .app-doc__title { text-align: left; align-items: flex-start; }
+  .app-doc__table { display: block; overflow-x: auto; }
+}

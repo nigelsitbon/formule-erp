@@ -77,6 +77,14 @@ Le `Procfile` lance l'API (`web`) et applique les migrations après chaque dépl
 | POST | `/production-orders/:number/send`, `/complete` | Envoi, puis clôture : sortie des composants et entrée du produit fini avec son lot, dans la même transaction |
 | GET, PUT | `/settings/permissions` | Matrice des droits de la marque (rôle × domaine : aucun, voit, modifie) |
 | GET, PUT | `/settings/members` | Membres de la marque et leurs rôles (cumul possible) |
+| GET | `/payment-terms` | Conditions de paiement de la marque (dont acompte avant enlèvement) |
+| PUT | `/customers/:code` | Conditions, adresses de facturation et de livraison, n° de TVA d'un client |
+| POST | `/orders/:number/deposits` | Acompte reçu sur une commande, déduit d'office de la facture |
+| POST | `/orders/:number/deposit-waiver` | Laisser partir sans l'acompte (motif obligatoire, journalisé) |
+| POST | `/orders/:number/shipments` | Préparer un bon de livraison : le stock réservé part au dépôt |
+| GET | `/shipments/:number` | Bon de livraison (impression) |
+| POST | `/shipments/:number/confirm`, `/cancel` | Le dépôt confirme ce qui est parti (une ligne absente compte zéro, l'écart reste écrit) ; ou annuler un BL pas parti |
+| POST | `/orders/:number/invoice` | Facture de ce qui est parti : échéances selon les conditions, acomptes affectés |
 | POST | `/import/catalogue` | Import du classeur Excel modèle (`?dryRun=true` pour vérifier sans enregistrer) |
 
 ## Droits par rôle
@@ -91,6 +99,13 @@ Les droits sont relus à chaque requête. Un bloc sans droit n'est pas masqué p
 Le classeur modèle est dans `test/fixtures/modele-import-catalogue.xlsx` : feuilles Tiers, Produits, Achats,
 Nomenclatures, Prix, Stock. L'import est tout ou rien : la moindre ligne fausse et rien n'est enregistré, le rapport
 donne la feuille, la ligne et la raison. Réimporter le même fichier ne crée pas de doublon.
+
+## Parcours commande → expédition → facture
+
+Devis → commande confirmée (stock réservé par lot) → acompte si les conditions l'exigent → bon de livraison « à préparer »
+→ confirmation du dépôt (quantités réellement parties, écarts motivés, reliquat) → facture (échéances, acompte déduit) → encaissement.
+BL et facture s'impriment (ou s'enregistrent en PDF) avec l'en-tête de Paramètres › Société et les mentions obligatoires.
+Données fictives pour le voir à chaque étape : `DATABASE_URL=... npm run demo` (marque « Maison Démo », base de démonstration uniquement).
 
 ## Suite (phase 1)
 
