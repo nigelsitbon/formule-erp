@@ -2,6 +2,8 @@ import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { z } from 'zod';
 import type { Guards } from '../app.js';
+import { removeStock } from '../stock.js';
+import { idempotent } from '../idempotency.js';
 import { HttpError } from '../errors.js';
 import { allows } from '../permissions.js';
 import { withContext } from '../db/pool.js';
@@ -265,16 +267,23 @@ export function registerCatalogue(app: FastifyInstance, { auth, ctx, need }: Gua
       .refine((x) => x.type !== 'loss' || x.qty < 0, { message: 'Une perte est une sortie : quantité négative.' })
       .refine((x) => x.type !== 'loss' || (x.proofRef && x.proofDate), { message: 'Une perte doit être constatée : n° et date du procès-verbal obligatoires.' })
       .parse(req.body);
-    await withContext(ctx(req), async (db) => {
+    return idempotent(req, reply, ctx(req), 201, async (db) => {
       const pid = await productId(db, a.sku);
       const loc = (await db.query<{ id: string }>('SELECT id FROM locations WHERE code = $1', [a.locationCode])).rows[0];
       if (!loc) throw new HttpError(404, `Emplacement inconnu : ${a.locationCode}`);
       const lot = a.lotCode ? await ensureLot(db, pid, a.lotCode) : null;
-      await db.query(`INSERT INTO stock_movements (brand_id, product_id, location_id, lot_id, qty, kind, reason, proof_ref, proof_date, created_by)
-                      VALUES (app_brand(), $1, $2, $3, $4, $5, $6, $7, $8, app_user())`,
-        [pid, loc.id, lot, a.qty, a.type === 'loss' ? 'loss' : 'adjustment', a.reason, a.proofRef ?? null, a.proofDate ?? null]);
+      const kind = a.type === 'loss' ? 'loss' : 'adjustment';
+      // Une sortie passe par removeStock : verrou de l'article, pas de stock négatif, réservations libres ramenées au physique.
+      if (a.qty < 0) {
+        await removeStock(db, { productId: pid, locationId: loc.id, lotId: lot, qty: -a.qty, kind, reason: a.reason,
+          proofRef: a.proofRef ?? null, proofDate: a.proofDate ?? null });
+      } else {
+        await db.query(`INSERT INTO stock_movements (brand_id, product_id, location_id, lot_id, qty, kind, reason, proof_ref, proof_date, created_by)
+                        VALUES (app_brand(), $1, $2, $3, $4, $5, $6, $7, $8, app_user())`,
+          [pid, loc.id, lot, a.qty, kind, a.reason, a.proofRef ?? null, a.proofDate ?? null]);
+      }
+      return { ok: true };
     });
-    return reply.code(201).send({ ok: true });
   });
 }
 

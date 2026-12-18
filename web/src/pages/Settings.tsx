@@ -8,6 +8,7 @@ import { ImportWizard } from './ImportWizard';
 import { BrandRules } from './BrandRules';
 import { FreeGoodsRules } from './FreeGoodsRules';
 import { RepriseBc } from './RepriseBc';
+import { PaymentTerms } from './PaymentTerms';
 
 const ROLES = ['direction', 'commercial', 'adv', 'compta', 'marketing', 'supply', 'appro', 'stock', 'ecommerce', 'reglementaire'];
 const DOMAIN: Record<string, string> = {
@@ -23,6 +24,7 @@ export function Settings({ me, tab, onChanged }: { me: Me; tab?: string; onChang
     { id: 'articles', label: 'Articles et coûts' },
     { id: 'societe', label: 'Société' },
     ...(me.permissions.sales !== 'none' ? [{ id: 'gratuites', label: 'Gratuités' }] : []),
+    ...(me.permissions.sales !== 'none' || me.permissions.invoicing !== 'none' ? [{ id: 'paiement', label: 'Conditions de paiement' }] : []),
     { id: 'membres', label: 'Membres' },
     { id: 'droits', label: 'Droits par rôle' },
     ...(me.repriseBc ? [{ id: 'reprise-bc', label: 'Reprise BC' }] : []),
@@ -36,6 +38,7 @@ export function Settings({ me, tab, onChanged }: { me: Me; tab?: string; onChang
       {current === 'articles' && <BrandRules canEdit={canEdit} only="articles" />}
       {current === 'societe' && <BrandRules canEdit={canEdit} only="company" />}
       {current === 'gratuites' && <FreeGoodsRules canEdit={me.permissions.sale_prices === 'edit'} />}
+      {current === 'paiement' && <PaymentTerms canEdit={me.permissions.invoicing === 'edit' || canEdit} />}
       {current === 'membres' && <Members me={me} canEdit={canEdit} />}
       {current === 'droits' && <Matrix canEdit={canEdit} onChanged={onChanged} />}
       {current === 'reprise-bc' && <RepriseBc onChanged={onChanged} />}

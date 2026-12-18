@@ -91,9 +91,16 @@ export function buildApp(opts: AppOptions) {
 
   app.setErrorHandler((err, _req, reply) => {
     if (err instanceof HttpError) return reply.code(err.status).send({ error: err.message });
-    if (err instanceof z.ZodError) return reply.code(400).send({ error: 'Données invalides', details: err.issues });
+    if (err instanceof z.ZodError) {
+      // Une règle métier écrite dans le schéma (ex. « les échéances doivent faire 100 % ») est dite telle quelle.
+      const custom = err.issues.find((i) => i.code === 'custom' && i.message && i.message !== 'Invalid input');
+      return reply.code(400).send({ error: custom?.message ?? 'Données invalides', details: err.issues });
+    }
     const code = (err as { code?: string }).code;
     if (code === '23505') return reply.code(409).send({ error: 'Existe déjà' });
+    // Garde-fou de la base (pièce comptable figée, facture incohérente, échéances ≠ 100 %) : refus lisible, jamais une 500.
+    if (code === 'P0001') return reply.code(409).send({ error: (err as Error).message });
+    if (code === '40P01' || code === '40001') return reply.code(503).send({ error: 'Opération concurrente : réessayez dans un instant' });
     app.log.error(err);
     return reply.code(500).send({ error: 'Erreur interne' });
   });
