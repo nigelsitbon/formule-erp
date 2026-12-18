@@ -1,6 +1,6 @@
 ---
 titre: La bible de Formule ERP
-mise_a_jour: 15/12/2026
+mise_a_jour: 18/12/2026
 ---
 
 # La bible de Formule ERP
@@ -26,10 +26,14 @@ Tout ce qu'il faut pour reprendre le code ou se servir de l'outil, au même endr
 3. [Sécurité des connexions](technique/03-securite-connexions.md)
 4. [Démarrer, tester, déployer](technique/04-demarrer-tester-deployer.md)
 5. [Reprise des données Business Central](technique/05-reprise-bc.md)
+7. [Solidité de l'architecture, revue du 18/12/2026](technique/07-solidite-architecture.md)
 
 ### Mini-tutos
 1. [Se connecter, se déconnecter, compte verrouillé](tutos/connexion.md) : tous les rôles
 2. [Couper les connexions d'un membre](tutos/couper-connexions-membre.md) : direction
+5. [Le dépôt signale un écart sur un bon de livraison](tutos/ecart-depot.md) : ADV, stock
+6. [Créer ou modifier des conditions de paiement](tutos/conditions-paiement.md) : comptabilité, direction
+7. [Faire une facture d'acompte](tutos/facture-acompte.md) : comptabilité, ADV
 
 ## À écrire (fonctionnalités déjà codées)
 

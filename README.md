@@ -77,7 +77,13 @@ Le `Procfile` lance l'API (`web`) et applique les migrations après chaque dépl
 | POST | `/production-orders/:number/send`, `/complete` | Envoi, puis clôture : sortie des composants et entrée du produit fini avec son lot, dans la même transaction |
 | GET, PUT | `/settings/permissions` | Matrice des droits de la marque (rôle × domaine : aucun, voit, modifie) |
 | GET, PUT | `/settings/members` | Membres de la marque et leurs rôles (cumul possible) |
-| GET | `/payment-terms` | Conditions de paiement de la marque (dont acompte avant enlèvement) |
+| GET, POST | `/payment-terms` | Conditions de paiement de la marque (dont acompte avant enlèvement) ; création |
+| PUT | `/payment-terms/:code` | Libellé, retrait ; échéances tant qu'aucune commande ne les utilise |
+| POST | `/orders/:number/deposit-invoice` | Facture d'acompte (même série FA), déduite ensuite de la facture finale |
+| GET | `/stock/gaps` | Écarts de BL mis de côté « à vérifier » |
+| POST | `/shipments/:number/gaps` | Régler un écart : retrouvé, introuvable, abîmé |
+
+Les opérations qui créent de l'argent, du stock ou une pièce acceptent l'en-tête `Idempotency-Key` : rejouée, la demande renvoie la même réponse sans rien refaire (fiche technique 07).
 | PUT | `/customers/:code` | Conditions, adresses de facturation et de livraison, n° de TVA d'un client |
 | POST | `/orders/:number/deposits` | Acompte reçu sur une commande, déduit d'office de la facture |
 | POST | `/orders/:number/deposit-waiver` | Laisser partir sans l'acompte (motif obligatoire, journalisé) |
