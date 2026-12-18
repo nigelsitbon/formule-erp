@@ -1,0 +1,5 @@
+{
+  "jobs": [
+    { "command": "*/10 * * * * node dist/logistics/cli.js", "size": "S" }
+  ]
+}
