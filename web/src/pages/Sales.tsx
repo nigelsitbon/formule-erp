@@ -88,7 +88,7 @@ function SalesList({ me, tab: initial }: { me: Me; tab?: string }) {
 
 // ------------------------------------------------------------------ Saisie rapide
 interface Customer { code: string; name: string; country: string | null; channel: string | null; blocked: boolean; payment_term: string | null; shipping_address: string | null }
-interface Term { code: string; label: string; installments: { percent: number; days: number; basis: string; beforeShipment: boolean }[] }
+interface Term { code: string; label: string; active: boolean; installments: { percent: number; days: number; basis: string; beforeShipment: boolean }[] }
 interface CatItem { sku: string; name: string; kind?: string; range_name: string | null; unit_price: string | null; available: string }
 interface Draft { sku: string; qty: string; discount: string; free: boolean }
 const emptyLine = (): Draft => ({ sku: '', qty: '', discount: '', free: false });
@@ -97,18 +97,27 @@ interface OrderDetail {
   number: string; status: Status; ordered_on: string; customer: string; customer_name: string; country: string | null; channel: string; location: string;
   external_ref: string | null; notes: string | null; salesperson: string | null; total_net: number; total_tax: number; total_gross: number; to_invoice: boolean;
   payment_term: string | null; payment_term_label: string | null; shipping_address: string | null;
-  deposit: { percent: number; required: number; received: number; missing: number; blocking: boolean; waived: { at: string; reason: string } | null };
+  deposit: { percent: number; required: number; received: number; invoiced: number; missing: number; blocking: boolean; waived: { at: string; reason: string } | null };
   deposits: { received_on: string; amount: string; method: string | null; bank_ref: string | null; unallocated: string }[];
   lines: { seq: number; sku: string; name: string; qty: string; qty_shipped: string; qty_cancelled: string; qty_reserved: string; qty_preparing: string; qty_backorder: number; qty_invoiced: string;
     available: string; unit_price: string; discount_percent: string; is_free: boolean; free_rule: string | null; free_rule_id: string | null; vat_rate: string; amount_net: number }[];
   free_goods: { hints: { ruleId: string; rule: string; message: string; canRoundUp?: boolean }[]; off: { id: string; name: string }[]; rounded_up: { id: string; name: string }[] };
   shipments: Shipment[];
-  invoices: { number: string; issued_on: string; due_on: string; total_gross: string; balance: string }[];
+  invoices: { number: string; kind: 'invoice' | 'deposit'; issued_on: string; due_on: string; total_gross: string; balance: string }[];
 }
 
 type ShipStatus = 'to_prepare' | 'shipped' | 'cancelled';
 interface Shipment { number: string; status: ShipStatus; shipped_on: string | null; created_at: string; carrier: string | null; tracking: string | null;
-  lines: { sku: string; name: string; lot: string | null; qty_requested: number; qty_shipped: number | null; qty: number; gap_reason: string | null }[] }
+  lines: { sku: string; name: string; lot: string | null; qty_requested: number; qty_shipped: number | null; qty: number; gap_reason: string | null;
+    gap_action: GapAction | null; gap_resolution: { found: number; missing: number; damaged: number } | null; gap_note: string | null }[] }
+type GapAction = 'kept' | 'quarantine' | 'missing' | 'damaged';
+// Ce que devient le non-parti : la personne qui confirme choisit selon ce que dit le dépôt. Par défaut, on vérifie.
+const GAP_ACTIONS: { value: GapAction; label: string }[] = [
+  { value: 'quarantine', label: 'À vérifier : mis de côté, plus vendable en attendant' },
+  { value: 'kept', label: 'Resté en rayon (pas préparé, camion plein)' },
+  { value: 'missing', label: 'Introuvable : sortir du stock' },
+  { value: 'damaged', label: 'Abîmé : passer en défectueux' },
+];
 const SHIP_STATUS: Record<ShipStatus, { label: string; tone: 'neutral' | 'accent' | 'warning' | 'positive' | 'negative' }> = {
   to_prepare: { label: 'À préparer au dépôt', tone: 'warning' },
   shipped: { label: 'Parti', tone: 'positive' },
@@ -204,7 +213,7 @@ function OrderForm({ me, existing }: { me: Me; existing?: OrderDetail }) {
         <Input label="Référence client" value={ref} placeholder="N° de bon de commande" onChange={(e: React.ChangeEvent<HTMLInputElement>) => setRef(e.target.value)} />
         <Select label="Conditions de paiement" value={term} placeholder="Celles du client" onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setTerm(e.target.value)}
           hint={terms.find((t) => t.code === term)?.installments.some((i) => i.beforeShipment) ? 'Acompte avant enlèvement : la commande ne partira pas avant de l’avoir reçu.' : undefined}
-          options={terms.map((t) => ({ value: t.code, label: t.label }))} />
+          options={terms.filter((t) => t.active || t.code === term).map((t) => ({ value: t.code, label: t.label }))} />
       </div>
 
       <div className="app-entry" role="table" aria-label="Lignes de commande">
@@ -285,7 +294,7 @@ function CustomerForm({ onClose, onSaved }: { onClose: () => void; onSaved: (cod
         <Select name="role" label="Type" defaultValue="customer" options={[{ value: 'customer', label: 'Client (institut, spa, revendeur)' }, { value: 'distributor', label: 'Distributeur export' }]} />
         <Input name="country" label="Pays (code à 2 lettres)" defaultValue="FR" maxLength={2} hint="FR : TVA 20 %. Autre pays : TVA 0 %." />
         <Input name="email" type="email" label="E-mail" />
-        <Select name="term" label="Conditions de paiement" defaultValue="30J" options={terms.map((t) => ({ value: t.code, label: t.label }))}
+        <Select name="term" label="Conditions de paiement" defaultValue="30J" options={terms.filter((t) => t.active).map((t) => ({ value: t.code, label: t.label }))}
           hint="Avec un acompte avant enlèvement, la commande ne part pas tant qu'il n'est pas reçu." />
         <Input name="vat" label="N° de TVA intracommunautaire" hint="Client européen hors France : imprimé sur la facture (autoliquidation)." />
         <Textarea name="billing" label="Adresse de facturation" rows={3} />
@@ -301,7 +310,8 @@ function OrderPage({ me, number }: { me: Me; number: string }) {
   const [error, setError] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [editing, setEditing] = React.useState(false);
-  const [panel, setPanel] = React.useState<{ kind: 'deposit' | 'waiver' } | { kind: 'confirm'; shipment: Shipment } | null>(null);
+  const [panel, setPanel] = React.useState<{ kind: 'deposit' | 'waiver' | 'deposit-invoice' } | { kind: 'confirm'; shipment: Shipment }
+    | { kind: 'gap'; shipment: string; line: Shipment['lines'][number] } | null>(null);
   const load = React.useCallback(() => api<OrderDetail>(`/orders/${number}`).then(setO).catch((e) => setError(e.message)), [number]);
   React.useEffect(() => { void load(); setEditing(false); }, [load]);
 
@@ -333,6 +343,7 @@ function OrderPage({ me, number }: { me: Me; number: string }) {
           </>}
           {open && canSell && freeReserved > 0 && <Button variant="primary" icon="package" disabled={busy || dep.blocking}
             onClick={() => act('shipments', (r) => setO((r as unknown as { order: OrderDetail }).order))}>Préparer l'envoi</Button>}
+          {open && canInvoice && !o.invoices.some((i) => i.kind === 'invoice') && <Button disabled={busy} onClick={() => setPanel({ kind: 'deposit-invoice' })}>Facture d'acompte</Button>}
           {o.to_invoice && canInvoice && <Button variant={open && freeReserved > 0 ? 'secondary' : 'primary'} disabled={busy}
             onClick={() => act('invoice', (r) => go(`ventes/factures/${r.number}`))}>Facturer les envois</Button>}
           {(o.status === 'draft' || open) && canSell && <Button variant="ghost" disabled={busy} onClick={() => act('cancel')}>
@@ -345,6 +356,7 @@ function OrderPage({ me, number }: { me: Me; number: string }) {
               <Button size="sm" variant="primary" onClick={() => setPanel({ kind: 'deposit' })}>Enregistrer l'acompte</Button>
               <Button size="sm" variant="ghost" onClick={() => setPanel({ kind: 'waiver' })}>Lever le blocage</Button></div> : undefined}>
             Les conditions « {o.payment_term_label} » demandent {qty(dep.percent)} % du TTC ({euro(dep.required)}) avant l'envoi. Reçu : {euro(dep.received)}.
+            {dep.invoiced > 0 ? ` Facturé en acompte : ${euro(dep.invoiced)}.` : ' Si le client a besoin d’une facture pour payer, faites une facture d’acompte.'}
             {!canInvoice && ' La comptabilité enregistre l’acompte dès réception ; l’envoi se débloque alors.'}
           </Alert>
         : <p className="app-muted app-small">{dep.waived
@@ -391,6 +403,8 @@ function OrderPage({ me, number }: { me: Me; number: string }) {
       {o.shipments.length > 0 && <section className="app-section">
         <h2 className="fm-text-heading">Bons de livraison</h2>
         {o.shipments.map((sh) => <ShipmentCard key={sh.number} sh={sh} canSell={canSell} busy={busy}
+          canStock={me.permissions.stock === 'edit' || canSell}
+          onResolve={(line) => setPanel({ kind: 'gap', shipment: sh.number, line })}
           onConfirm={() => setPanel({ kind: 'confirm', shipment: sh })}
           onCancel={() => act(`/shipments/${sh.number}/cancel`)} />)}
       </section>}
@@ -398,7 +412,7 @@ function OrderPage({ me, number }: { me: Me; number: string }) {
       {o.invoices.length > 0 && <section className="app-section">
         <h2 className="fm-text-heading">Factures</h2>
         <Table density="compact" rowKey="number" rows={o.invoices} columns={[
-          { key: 'number', label: 'N°', mono: true, render: (i: OrderDetail['invoices'][number]) => <a className="app-rowlink" href={`#/ventes/factures/${i.number}`}>{i.number}</a> },
+          { key: 'number', label: 'N°', mono: true, render: (i: OrderDetail['invoices'][number]) => <span className="app-row"><a className="app-rowlink" href={`#/ventes/factures/${i.number}`}>{i.number}</a>{i.kind === 'deposit' && <Badge>Acompte</Badge>}</span> },
           { key: 'issued_on', label: 'Émise le', mono: true, primary: true, render: (i: OrderDetail['invoices'][number]) => date(i.issued_on) },
           { key: 'due_on', label: 'Échéance', mono: true, render: (i: OrderDetail['invoices'][number]) => date(i.due_on) },
           { key: 'total_gross', label: 'Total TTC', align: 'right' as const, mono: true, render: (i: OrderDetail['invoices'][number]) => euro(i.total_gross) },
@@ -408,15 +422,17 @@ function OrderPage({ me, number }: { me: Me; number: string }) {
       {panel?.kind === 'deposit' && <DepositForm o={o} onClose={() => setPanel(null)} onDone={(r) => { setO(r); setPanel(null); }} />}
       {panel?.kind === 'waiver' && <WaiverForm o={o} onClose={() => setPanel(null)} onDone={(r) => { setO(r); setPanel(null); }} />}
       {panel?.kind === 'confirm' && <ConfirmShipmentForm sh={panel.shipment} onClose={() => setPanel(null)} onDone={(r) => { setO(r); setPanel(null); }} />}
+      {panel?.kind === 'gap' && <GapForm shipment={panel.shipment} line={panel.line} onClose={() => setPanel(null)} onDone={(r) => { setO(r); setPanel(null); }} />}
+      {panel?.kind === 'deposit-invoice' && <DepositInvoiceForm o={o} onClose={() => setPanel(null)} onDone={(n) => go(`ventes/factures/${n}`)} />}
     </div>
   );
 }
 
 // ------------------------------------------------------------------ Facture
 interface InvoiceDetail {
-  number: string; issued_on: string; due_on: string; total_net: string; total_tax: string; total_gross: string; credited: string; paid: string; balance: string;
+  number: string; kind: 'invoice' | 'deposit'; issued_on: string; due_on: string; total_net: string; total_tax: string; total_gross: string; credited: string; paid: string; balance: string;
   customer: string; customer_name: string; order_number: string | null; status: string;
-  lines: { sku: string; name: string; lot: string | null; qty: string; unit_price: string; discount_percent: string; vat_rate: string; amount_net: string }[];
+  lines: { sku: string | null; name: string; lot: string | null; qty: string; unit_price: string; discount_percent: string; vat_rate: string; amount_net: string }[];
   credit_notes: { number: string; issued_on: string; reason: string; total_gross: string }[];
   payments: { received_on: string; amount: string; method: string | null; deposit: boolean }[];
   installments: { seq: number; due_on: string; amount: string }[];
@@ -435,7 +451,7 @@ function InvoicePage({ me, number }: { me: Me; number: string }) {
   return (
     <div className="app-page">
       <div className="app-back"><Button variant="ghost" size="sm" icon="chevron-left" onClick={() => go(inv.order_number ? `ventes/${inv.order_number}` : 'ventes/factures')}>{inv.order_number ?? 'Factures'}</Button></div>
-      <PageHeader title={<span className="app-row">Facture {inv.number}<Badge tone={st.tone}>{st.label}</Badge></span>}
+      <PageHeader title={<span className="app-row">{inv.kind === 'deposit' ? 'Facture d’acompte' : 'Facture'} {inv.number}<Badge tone={st.tone}>{st.label}</Badge></span>}
         description={`${inv.customer_name} · émise le ${date(inv.issued_on)} · échéance ${date(inv.due_on)}`}
         actions={<div className="app-row">
           <Button variant="ghost" icon="file-text" onClick={() => go(`ventes/factures/${inv.number}/imprimer`)}>Imprimer</Button>
@@ -510,7 +526,8 @@ function PaymentForm({ inv, onClose, onDone }: { inv: InvoiceDetail; onClose: ()
 }
 
 function CreditForm({ inv, onClose, onDone }: { inv: InvoiceDetail; onClose: () => void; onDone: (i: InvoiceDetail) => void }) {
-  const skus = [...new Map(inv.lines.map((l) => [l.sku, l.name])).entries()];
+  // Seules les lignes d'article se créditent ligne à ligne (pas les lignes d'acompte ni leurs déductions).
+  const skus = [...new Map(inv.lines.filter((l): l is typeof l & { sku: string } => !!l.sku).map((l) => [l.sku, l.name])).entries()];
   const [qtys, setQtys] = React.useState<Record<string, string>>({});
   const [restock, setRestock] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
@@ -573,7 +590,8 @@ function FreeGoodsBar({ o, canSell, busy, toggle, roundUp }: { o: OrderDetail; c
 
 // ------------------------------------------------------------------ Bons de livraison
 // Un BL part « à préparer » au dépôt, puis le dépôt confirme ce qui est parti. Un écart reste écrit sur le BL.
-function ShipmentCard({ sh, canSell, busy, onConfirm, onCancel }: { sh: Shipment; canSell: boolean; busy: boolean; onConfirm: () => void; onCancel: () => void }) {
+function ShipmentCard({ sh, canSell, canStock, busy, onConfirm, onCancel, onResolve }: { sh: Shipment; canSell: boolean; canStock: boolean; busy: boolean;
+  onConfirm: () => void; onCancel: () => void; onResolve: (l: Shipment['lines'][number]) => void }) {
   const st = SHIP_STATUS[sh.status];
   const gaps = sh.lines.filter((l) => l.gap_reason);
   return (
@@ -600,8 +618,16 @@ function ShipmentCard({ sh, canSell, busy, onConfirm, onCancel }: { sh: Shipment
         { key: 'qty_shipped', label: 'Parti', align: 'right' as const, mono: true, render: (l: Shipment['lines'][number]) =>
           l.qty_shipped === null ? '—' : <span className={l.gap_reason ? 'app-warn' : undefined}>{qty(l.qty_shipped)}</span> },
       ]} />
-      {gaps.length > 0 && <p className="app-warn app-small">Écart : {gaps.map((g) => `${g.sku}${g.lot ? ` lot ${g.lot}` : ''} ${qty(Number(g.qty_requested) - Number(g.qty_shipped))} non parti (${g.gap_reason})`).join(' ; ')}.
-        La quantité est revenue en reliquat sur la commande ; vérifiez le stock du dépôt.</p>}
+      {gaps.map((g) => {
+        const n = Number(g.qty_requested) - Number(g.qty_shipped);
+        const what = `${g.sku}${g.lot ? ` lot ${g.lot}` : ''} : ${qty(n)} non parti (${g.gap_reason})`;
+        const open = g.gap_action === 'quarantine' && !g.gap_resolution;
+        return (
+          <div key={`gap-${g.sku}-${g.lot}`} className="app-row app-wrap app-small">
+            <span className={open ? 'app-warn' : 'app-muted'}>{what}. {gapOutcome(g)}</span>
+            {open && canStock && <Button size="sm" variant="ghost" disabled={busy} onClick={() => onResolve(g)}>Régler l'écart</Button>}
+          </div>);
+      })}
     </div>
   );
 }
@@ -609,11 +635,15 @@ function ShipmentCard({ sh, canSell, busy, onConfirm, onCancel }: { sh: Shipment
 function ConfirmShipmentForm({ sh, onClose, onDone }: { sh: Shipment; onClose: () => void; onDone: (o: OrderDetail) => void }) {
   const [served, setServed] = React.useState<string[]>(sh.lines.map((l) => String(Number(l.qty_requested))));
   const [reasons, setReasons] = React.useState<string[]>(sh.lines.map(() => ''));
+  const [actions, setActions] = React.useState<GapAction[]>(sh.lines.map(() => 'quarantine'));
   const [error, setError] = React.useState<string | null>(null);
   async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = Object.fromEntries(new FormData(e.currentTarget)) as Record<string, string>;
-    const lines = sh.lines.map((l, i) => ({ sku: l.sku, lot: l.lot ?? undefined, qty: Number(served[i]!.replace(',', '.')) || 0, reason: reasons[i] || undefined }));
+    const lines = sh.lines.map((l, i) => {
+      const q = Number(served[i]!.replace(',', '.')) || 0;
+      return { sku: l.sku, lot: l.lot ?? undefined, qty: q, reason: reasons[i] || undefined, action: q < Number(l.qty_requested) ? actions[i] : undefined };
+    });
     if (lines.some((l, i) => l.qty > Number(sh.lines[i]!.qty_requested))) { setError('Une quantité dépasse ce qui était demandé sur le bon.'); return; }
     try {
       onDone(await api<OrderDetail>(`/shipments/${sh.number}/confirm`, { json: {
@@ -621,7 +651,7 @@ function ConfirmShipmentForm({ sh, onClose, onDone }: { sh: Shipment; onClose: (
     } catch (err) { setError((err as Error).message); }
   }
   return (
-    <Panel title={`Confirmer le départ de ${sh.number}`} description="Saisissez ce qui est réellement parti. Ce qui manque revient en reliquat sur la commande, avec son motif."
+    <Panel title={`Confirmer le départ de ${sh.number}`} description="Saisissez ce qui est réellement parti. Ce qui manque revient en reliquat sur la commande, avec son motif, et le stock suit ce que vous choisissez."
       onClose={onClose} footer={<><Button onClick={onClose}>Annuler</Button><Button variant="primary" type="submit" form="ship-form">Confirmer</Button></>}>
       <form id="ship-form" className="app-stack" onSubmit={submit}>
         {error && <Alert tone="negative">{error}</Alert>}
@@ -631,8 +661,12 @@ function ConfirmShipmentForm({ sh, onClose, onDone }: { sh: Shipment; onClose: (
             <div key={`${l.sku}-${l.lot}`} className="app-stack app-stack--tight">
               <Input label={`${l.sku}${l.lot ? ` · lot ${l.lot}` : ''} · ${qty(l.qty_requested)} demandé`} inputMode="decimal" value={served[i]}
                 onChange={(e: React.ChangeEvent<HTMLInputElement>) => setServed(served.map((v, j) => (j === i ? e.target.value : v)))} />
-              {short && <Input label="Motif de l'écart" placeholder="Casse, manquant au dépôt…" value={reasons[i]}
-                onChange={(e: React.ChangeEvent<HTMLInputElement>) => setReasons(reasons.map((v, j) => (j === i ? e.target.value : v)))} />}
+              {short && <>
+                <Select label="Le non-parti" options={GAP_ACTIONS} value={actions[i]}
+                  onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setActions(actions.map((v, j) => (j === i ? e.target.value as GapAction : v)))} />
+                <Input label="Motif de l'écart" placeholder="Casse, manquant au dépôt…" value={reasons[i]}
+                  onChange={(e: React.ChangeEvent<HTMLInputElement>) => setReasons(reasons.map((v, j) => (j === i ? e.target.value : v)))} />
+              </>}
             </div>);
         })}
         <Input name="shippedOn" type="date" label="Parti le" defaultValue={new Date().toISOString().slice(0, 10)} />
@@ -652,7 +686,7 @@ function DepositForm({ o, onClose, onDone }: { o: OrderDetail; onClose: () => vo
     catch (err) { setError((err as Error).message); }
   }
   return (
-    <Panel title={`Acompte sur ${o.number}`} description="Il sera déduit d'office de la facture." onClose={onClose}
+    <Panel title={`Acompte sur ${o.number}`} description={o.deposit.invoiced > 0 ? 'Il paie la facture d’acompte, puis il est déduit de la facture finale.' : "Il sera déduit d'office de la facture."} onClose={onClose}
       footer={<><Button onClick={onClose}>Annuler</Button><Button variant="primary" type="submit" form="deposit-form">Enregistrer</Button></>}>
       <form id="deposit-form" className="app-stack" onSubmit={submit}>
         {error && <Alert tone="negative">{error}</Alert>}
@@ -680,6 +714,76 @@ function WaiverForm({ o, onClose, onDone }: { o: OrderDetail; onClose: () => voi
       <form id="waiver-form" className="app-stack" onSubmit={submit}>
         {error && <Alert tone="negative">{error}</Alert>}
         <Textarea name="reason" label="Motif" required rows={3} placeholder="Client de confiance, virement annoncé…" />
+      </form>
+    </Panel>
+  );
+}
+
+function gapOutcome(g: Shipment['lines'][number]) {
+  if (g.gap_action === 'kept') return 'Resté en rayon, revenu en reliquat.';
+  if (g.gap_action === 'missing') return 'Sorti du stock (introuvable).';
+  if (g.gap_action === 'damaged') return 'Passé en défectueux.';
+  if (g.gap_action === 'quarantine' && g.gap_resolution) {
+    const r = g.gap_resolution;
+    return `Écart réglé : ${[r.found && `${qty(r.found)} retrouvé`, r.missing && `${qty(r.missing)} manquant`, r.damaged && `${qty(r.damaged)} abîmé`].filter(Boolean).join(', ')}${g.gap_note ? ` (${g.gap_note})` : ''}.`;
+  }
+  if (g.gap_action === 'quarantine') return 'Mis de côté en « écarts à vérifier » : plus vendable tant qu’il n’est pas réglé.';
+  return 'Revenu en reliquat sur la commande.';
+}
+
+// Régler un écart mis de côté : on répartit la quantité entre retrouvé, introuvable et abîmé.
+function GapForm({ shipment, line, onClose, onDone }: { shipment: string; line: Shipment['lines'][number]; onClose: () => void; onDone: (o: OrderDetail) => void }) {
+  const total = Number(line.qty_requested) - Number(line.qty_shipped);
+  const [v, setV] = React.useState({ found: String(total), missing: '0', damaged: '0' });
+  const [note, setNote] = React.useState('');
+  const [error, setError] = React.useState<string | null>(null);
+  const n = (x: string) => Number(x.replace(',', '.')) || 0;
+  const sum = n(v.found) + n(v.missing) + n(v.damaged);
+  async function submit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (Math.abs(sum - total) > 1e-9) { setError(`Répartissez exactement ${qty(total)}.`); return; }
+    try {
+      onDone(await api<OrderDetail>(`/shipments/${shipment}/gaps`, { json: { sku: line.sku, lot: line.lot ?? undefined,
+        found: n(v.found), missing: n(v.missing), damaged: n(v.damaged), note: note || undefined } }));
+    } catch (err) { setError((err as Error).message); }
+  }
+  const set = (k: keyof typeof v) => (e: React.ChangeEvent<HTMLInputElement>) => setV({ ...v, [k]: e.target.value });
+  return (
+    <Panel title={`Régler l'écart · ${line.sku}${line.lot ? ` lot ${line.lot}` : ''}`}
+      description={`${qty(total)} non parti sur ${shipment} (${line.gap_reason}). Ce qui est retrouvé redevient vendable ; le reste sort du stock ou passe en défectueux.`}
+      onClose={onClose} footer={<><Button onClick={onClose}>Annuler</Button><Button variant="primary" type="submit" form="gap-form">Régler</Button></>}>
+      <form id="gap-form" className="app-stack" onSubmit={submit}>
+        {error && <Alert tone="negative">{error}</Alert>}
+        <Input label="Retrouvé, remis en rayon" inputMode="decimal" value={v.found} onChange={set('found')} />
+        <Input label="Introuvable, sorti du stock" inputMode="decimal" value={v.missing} onChange={set('missing')} />
+        <Input label="Abîmé, passé en défectueux" inputMode="decimal" value={v.damaged} onChange={set('damaged')} />
+        <Input label="Motif" value={note} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setNote(e.target.value)}
+          placeholder="Inventaire du dépôt, réclamation transporteur…" hint={n(v.missing) > 0 ? 'Obligatoire pour un manquant.' : undefined} />
+        <p className={Math.abs(sum - total) > 1e-9 ? 'app-warn app-small' : 'app-muted app-small'}>Réparti : {qty(sum)} sur {qty(total)}.</p>
+      </form>
+    </Panel>
+  );
+}
+
+// Facture d'acompte : par défaut la part « avant enlèvement » des conditions de paiement.
+function DepositInvoiceForm({ o, onClose, onDone }: { o: OrderDetail; onClose: () => void; onDone: (number: string) => void }) {
+  const [percent, setPercent] = React.useState(o.deposit.percent ? String(o.deposit.percent) : '');
+  const [error, setError] = React.useState<string | null>(null);
+  const p = Number(percent.replace(',', '.')) || 0;
+  async function submit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    try { onDone((await api<{ number: string }>(`/orders/${o.number}/deposit-invoice`, { json: { percent: p } })).number); }
+    catch (err) { setError((err as Error).message); }
+  }
+  return (
+    <Panel title={`Facture d'acompte sur ${o.number}`}
+      description="Une vraie facture, numérotée à la suite des autres. L'acompte reçu la paie ; elle est déduite ensuite de la facture des marchandises."
+      onClose={onClose} footer={<><Button onClick={onClose}>Annuler</Button><Button variant="primary" type="submit" form="dep-inv-form" disabled={p <= 0}>Émettre la facture</Button></>}>
+      <form id="dep-inv-form" className="app-stack" onSubmit={submit}>
+        {error && <Alert tone="negative">{error}</Alert>}
+        <Input label="Part de la commande (%)" inputMode="decimal" value={percent} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setPercent(e.target.value)}
+          hint={`Environ ${euro(o.total_gross * p / 100)} TTC sur ${euro(o.total_gross)}.${o.deposit.invoiced ? ` Déjà facturé en acompte : ${euro(o.deposit.invoiced)}.` : ''}`} />
+        <p className="app-muted app-small">Une facture émise ne se modifie plus : en cas d'erreur, on fait un avoir.</p>
       </form>
     </Panel>
   );

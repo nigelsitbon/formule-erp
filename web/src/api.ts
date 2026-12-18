@@ -10,7 +10,18 @@ export async function api<T = any>(path: string, init: { method?: string; json?:
   let body = init.body;
   if (init.json !== undefined) { headers['content-type'] = 'application/json'; body = JSON.stringify(init.json); }
   if (init.contentType) headers['content-type'] = init.contentType;
-  const res = await fetch(path, { method: init.method ?? (body ? 'POST' : 'GET'), headers, body, credentials: 'same-origin' });
+  const method = init.method ?? (body ? 'POST' : 'GET');
+  // Chaque action qui écrit porte une clé d'idempotence : si le réseau coupe, on renvoie une fois la même demande
+  // avec la même clé, et le serveur ne refait rien de ce qui a déjà été enregistré (src/idempotency.ts).
+  if (method === 'POST') headers['idempotency-key'] = crypto.randomUUID();
+  const send = () => fetch(path, { method, headers, body, credentials: 'same-origin' });
+  let res: Response;
+  try { res = await send(); }
+  catch (err) {
+    if (method !== 'POST' || body instanceof FormData) throw err;
+    await new Promise((r) => setTimeout(r, 800));
+    res = await send();
+  }
   if (res.status === 401 && path !== '/login' && path !== '/me') window.location.hash = '#/connexion';
   const data = res.status === 204 ? null : await res.json().catch(() => null);
   if (!res.ok && !(res.status === 422 && data)) throw new ApiError(res.status, data?.error ?? 'Le serveur ne répond pas. Réessayez dans un instant.', data);

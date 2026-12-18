@@ -106,11 +106,11 @@ export function ShipmentPrint({ number }: { number: string }) {
 
 // ------------------------------------------------------------------ Facture
 interface InvoiceDoc {
-  number: string; issued_on: string; due_on: string; total_net: string; total_tax: string; total_gross: string; paid: string; credited: string; balance: string; currency: string;
+  number: string; kind: 'invoice' | 'deposit'; issued_on: string; due_on: string; total_net: string; total_tax: string; total_gross: string; paid: string; credited: string; balance: string; currency: string;
   customer: string; customer_name: string; customer_country: string | null; customer_vat: string | null; customer_address: string | null;
   order_number: string | null; order_ref: string | null; order_date: string | null; payment_term_label: string | null;
   shipments: string[];
-  lines: { sku: string; name: string; lot: string | null; qty: string; unit_price: string; discount_percent: string; vat_rate: string; amount_net: string }[];
+  lines: { sku: string | null; name: string; lot: string | null; qty: string; unit_price: string; discount_percent: string; vat_rate: string; amount_net: string }[];
   vat: { rate: number; base: number; tax: number }[];
   installments: { seq: number; due_on: string; amount: string }[];
   payments: { received_on: string; amount: string; deposit: boolean }[];
@@ -134,7 +134,7 @@ export function InvoicePrint({ number }: { number: string }) {
         <header className="app-doc__head">
           <Seller c={c} />
           <div className="app-doc__title">
-            <h1>Facture</h1>
+            <h1>{d.kind === 'deposit' ? 'Facture d’acompte' : 'Facture'}</h1>
             <span className="app-mono">{d.number}</span>
             <span>Émise le {date(d.issued_on)}</span>
           </div>
@@ -153,7 +153,7 @@ export function InvoicePrint({ number }: { number: string }) {
           <thead><tr><th>Référence</th><th>Désignation</th><th>Lot</th><th className="is-right">Qté</th><th className="is-right">PU HT</th><th className="is-right">Remise</th><th className="is-right">TVA</th><th className="is-right">Montant HT</th></tr></thead>
           <tbody>{d.lines.map((l, i) => (
             <tr key={i}>
-              <td className="app-mono">{l.sku}</td><td>{l.name}</td><td className="app-mono">{l.lot ?? '—'}</td>
+              <td className="app-mono">{l.sku ?? ''}</td><td>{l.name}</td><td className="app-mono">{l.lot ?? (l.sku ? '—' : '')}</td>
               <td className="is-right app-mono">{qty(l.qty)}</td><td className="is-right app-mono">{euro(l.unit_price)}</td>
               <td className="is-right app-mono">{Number(l.discount_percent) ? (Number(l.discount_percent) === 100 ? 'offert' : `${qty(l.discount_percent)} %`) : ''}</td>
               <td className="is-right app-mono">{qty(l.vat_rate)} %</td><td className="is-right app-mono">{euro(l.amount_net)}</td>
