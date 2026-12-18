@@ -28,6 +28,7 @@ Tout ce qu'il faut pour reprendre le code ou se servir de l'outil, au même endr
 5. [Reprise des données Business Central](technique/05-reprise-bc.md)
 6. [Ventes et achats, de la commande à la facture](technique/06-ventes-et-achats.md)
 7. [Solidité de l'architecture, revue du 18/12/2026](technique/07-solidite-architecture.md)
+8. [Logisticiens : connecteur par dépôt, format commun, rapprochement de stock](technique/08-logisticiens.md)
 
 ### Mini-tutos
 1. [Se connecter, se déconnecter, compte verrouillé](tutos/connexion.md) : tous les rôles
@@ -50,7 +51,7 @@ Tout ce qu'il faut pour reprendre le code ou se servir de l'outil, au même endr
 
 ## À écrire (prochaines livraisons)
 
-Logistique multi-logisticiens, échange de fichiers Le Roy, OF en deux étapes, Shopify, export comptable, archivage des fiches.
+Traducteur Le Roy (après sa spec), transport SFTP, écrans logisticien, OF en deux étapes, Shopify, export comptable, archivage des fiches.
 
 ## Schéma de référence
 

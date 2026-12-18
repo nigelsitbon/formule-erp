@@ -93,7 +93,7 @@ async function prepareShipment(db: pg.PoolClient, o: { id: string; number: strin
   return s;
 }
 
-const confirmInput = z.object({
+export const confirmInput = z.object({
   // Sans lignes : tout ce qui était demandé est parti. Avec lignes : ce que le dépôt a confirmé, le reste compte zéro.
   // action : ce qu'on fait du non-parti (voir migration 0018). Par défaut « à vérifier » : on ne promet pas un stock douteux.
   lines: z.array(z.object({ sku: z.string().min(1), lot: z.string().optional(), qty: num.refine((x) => x >= 0), reason: z.string().optional(),
@@ -103,7 +103,7 @@ const confirmInput = z.object({
   tracking: z.string().optional(),
 });
 
-async function confirmShipment(db: pg.PoolClient, number: string, b: z.infer<typeof confirmInput>) {
+export async function confirmShipment(db: pg.PoolClient, number: string, b: z.infer<typeof confirmInput>) {
   const s = (await db.query<{ id: string; status: string; order_id: string; location_id: string }>(
     'SELECT id, status, order_id, location_id FROM shipments WHERE number = $1 FOR UPDATE', [number])).rows[0];
   if (!s) throw new HttpError(404, `Bon de livraison inconnu : ${number}`);
