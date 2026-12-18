@@ -82,6 +82,11 @@ await call('POST', `/invoices/${f2.number}/payments`, { amount: f2.balance, meth
 // 5. Devis.
 await call('POST', '/orders', { customer: 'INSTITUT-ROSE', lines: [{ sku: 'PF-00001', qty: 12 }, { sku: 'PF-00002', qty: 6 }] });
 
+// 6. Facture d'acompte sur la commande export bloquée (le client en a besoin pour payer), et une condition de paiement maison.
+await call('POST', '/orders/CD-000001/deposit-invoice', {});
+await call('POST', '/payment-terms', { code: 'AC40', label: '40 % avant enlèvement, solde à 60 jours fin de mois', installments: [
+  { percent: 40, beforeShipment: true }, { percent: 60, days: 60, basis: 'end_of_month' }] });
+
 console.log('Marque « Maison Démo » prête. Connexion : demo@formule.test / demo-formule-2027');
 await app.close();
 await closePool();

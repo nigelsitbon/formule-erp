@@ -6,13 +6,24 @@ import { withContext } from '../db/pool.js';
 import { HttpError } from '../errors.js';
 import { allows } from '../permissions.js';
 import { applyFreeGoods, freeGoodsInfo } from '../free-goods.js';
+import { lockProduct } from '../stock.js';
+import { idempotent } from '../idempotency.js';
 
 // Circuit de vente : devis → commande confirmée (stock réservé par lot, plus ancien lot d'abord)
 // → envois partiels (sortie de stock, reliquat) → facture des quantités envoyées → avoir → encaissement.
 // Chaque étape écrit son journal d'audit ; un montant n'est jamais saisi deux fois.
 
 export const num = z.union([z.number(), z.string().regex(/^-?\d+([.,]\d+)?$/).transform((s) => Number(s.replace(',', '.')))]);
-export const round2 = (n: number) => Math.round(n * 100) / 100;
+// Arrondi au centime, demi-centime vers le haut (en valeur absolue), sans l'erreur des flottants :
+// 1.005 * 100 vaut 100.49999… en binaire, donc Math.round(1.005 * 100) / 100 donnait 1.00 au lieu de 1.01.
+// On repasse par l'écriture décimale (15 chiffres significatifs, la précision sûre d'un double).
+export const round2 = (n: number) => {
+  if (!Number.isFinite(n)) throw new Error(`Montant invalide : ${n}`);
+  const a = Math.abs(n);
+  if (a < 0.000001) return 0;
+  const cents = Math.round(Number(`${Number(a.toPrecision(15))}e2`));
+  return Math.sign(n) * Number(`${cents}e-2`);
+};
 export const lineAmount = (qty: number, price: number, discount: number) => round2(qty * price * (1 - discount / 100));
 
 const lineInput = z.object({
@@ -35,6 +46,16 @@ const orderInput = z.object({
   shippingAddress: z.string().max(400).optional(),
   lines: z.array(lineInput).min(1, 'au moins une ligne'),
 });
+
+// Bases et TVA par taux, arrondies comme sur une facture : TVA = arrondi(base du taux × taux).
+export function vatByRate(lines: { rate: number; amount: number }[]) {
+  const byRate = new Map<number, number>();
+  for (const l of lines) byRate.set(l.rate, round2((byRate.get(l.rate) ?? 0) + l.amount));
+  const rates = [...byRate].sort((a, b) => b[0] - a[0]).map(([rate, base]) => ({ rate, base, tax: round2(base * rate / 100) }));
+  const net = round2(rates.reduce((s, r) => s + r.base, 0));
+  const tax = round2(rates.reduce((s, r) => s + r.tax, 0));
+  return { rates, net, tax, gross: round2(net + tax) };
+}
 
 export async function audit(db: pg.PoolClient, entity: string, id: string, action: string, data?: unknown, from?: string, to?: string) {
   await db.query(`INSERT INTO audit_log (brand_id, actor_id, entity, entity_id, action, from_state, to_state, data)
@@ -78,8 +99,9 @@ async function channelFor(db: pg.PoolClient, code: string | undefined, fallback:
 
 async function termFor(db: pg.PoolClient, code: string | undefined, fallback: string | null) {
   if (!code) return fallback;
-  const r = (await db.query<{ id: string }>('SELECT id FROM payment_terms WHERE code = $1', [code.toUpperCase()])).rows[0];
+  const r = (await db.query<{ id: string; active: boolean }>('SELECT id, active FROM payment_terms WHERE code = $1', [code.toUpperCase()])).rows[0];
   if (!r) throw new HttpError(404, `Conditions de paiement inconnues : ${code}`);
+  if (!r.active) throw new HttpError(409, `Les conditions ${code.toUpperCase()} sont retirées : choisissez-en d'autres`);
   return r.id;
 }
 
@@ -121,7 +143,7 @@ export async function reserve(db: pg.PoolClient, orderId: string, locationId: st
     let todo = Number(l.todo);
     if (todo <= 0) continue;
     // Deux commandes ne peuvent pas réserver le même article en même temps.
-    await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))', [l.product_id]);
+    await lockProduct(db, l.product_id);
     const lots = (await db.query<{ lot_id: string | null; available: string }>(
       `SELECT a.lot_id, a.available FROM stock_available a LEFT JOIN lots lo ON lo.id = a.lot_id
        WHERE a.product_id = $1 AND a.location_id = $2 AND a.available > 0
@@ -136,20 +158,30 @@ export async function reserve(db: pg.PoolClient, orderId: string, locationId: st
   }
 }
 
-// Acompte attendu avant enlèvement : part « avant expédition » des conditions de paiement, sur le TTC de la commande.
-// Reçu = acomptes encaissés sur la commande + paiements affectés à ses factures.
-export async function depositStatus(db: pg.PoolClient, orderId: string, totalGross: number) {
-  const r = (await db.query<{ pct: string | null; received: string; waived_at: string | null; waiver: string | null }>(
+// Part d'une commande (en %), découpée par taux de TVA comme une facture : base du taux × % arrondie, puis TVA du taux.
+// Sert à la fois au montant d'acompte exigé et à la facture d'acompte : les deux tombent au centime près.
+export async function orderShare(db: pg.PoolClient, orderId: string, percent: number) {
+  const lines = (await db.query<{ qty: string; unit_price: string; discount_percent: string; vat_rate: string }>(
+    'SELECT qty, unit_price, discount_percent, vat_rate FROM sales_order_lines WHERE order_id = $1', [orderId])).rows;
+  const whole = vatByRate(lines.map((l) => ({ rate: Number(l.vat_rate), amount: lineAmount(Number(l.qty), Number(l.unit_price), Number(l.discount_percent)) })));
+  return vatByRate(whole.rates.map((r) => ({ rate: r.rate, amount: round2(r.base * percent / 100) })));
+}
+
+// Acompte attendu avant enlèvement : part « avant expédition » des conditions de paiement de la commande.
+// Reçu = acomptes encaissés sur la commande + paiements affectés à ses factures (dont la facture d'acompte).
+export async function depositStatus(db: pg.PoolClient, orderId: string) {
+  const r = (await db.query<{ pct: string | null; received: string; waived_at: string | null; waiver: string | null; invoiced: string }>(
     `SELECT (SELECT SUM(i.percent) FROM payment_term_installments i WHERE i.term_id = o.payment_term_id AND i.before_shipment) AS pct,
             COALESCE((SELECT SUM(amount) FROM payments p WHERE p.order_id = o.id), 0)
             + COALESCE((SELECT SUM(a.amount) FROM payment_allocations a JOIN invoices i ON i.id = a.invoice_id JOIN payments p ON p.id = a.payment_id
                         WHERE i.order_id = o.id AND p.order_id IS DISTINCT FROM o.id), 0) AS received,
+            COALESCE((SELECT SUM(total_gross) FROM invoices i WHERE i.order_id = o.id AND i.kind = 'deposit'), 0) AS invoiced,
             o.deposit_waived_at AS waived_at, o.deposit_waiver AS waiver
      FROM sales_orders o WHERE o.id = $1`, [orderId])).rows[0]!;
   const percent = Number(r.pct ?? 0);
-  const required = round2(totalGross * percent / 100);
+  const required = percent > 0 ? (await orderShare(db, orderId, percent)).gross : 0;
   const received = round2(Number(r.received));
-  return { percent, required, received, missing: Math.max(0, round2(required - received)),
+  return { percent, required, received, invoiced: round2(Number(r.invoiced)), missing: Math.max(0, round2(required - received)),
     waived: r.waived_at ? { at: r.waived_at, reason: r.waiver } : null,
     blocking: percent > 0 && received + 0.005 < required && !r.waived_at };
 }
@@ -181,20 +213,22 @@ export async function orderDetail(db: pg.PoolClient, number: string) {
   const shipments = (await db.query(
     `SELECT s.number, s.status, s.shipped_on, s.created_at, s.carrier, s.tracking,
             json_agg(json_build_object('sku', p.sku, 'name', p.name, 'lot', lo.code, 'qty_requested', sl.qty_requested,
-                                       'qty', COALESCE(sl.qty_shipped, sl.qty_requested), 'qty_shipped', sl.qty_shipped, 'gap_reason', sl.gap_reason)
+                                       'qty', COALESCE(sl.qty_shipped, sl.qty_requested), 'qty_shipped', sl.qty_shipped, 'gap_reason', sl.gap_reason,
+                                       'gap_action', sl.gap_action, 'gap_resolution', sl.gap_resolution, 'gap_note', sl.gap_note)
                      ORDER BY ol.seq, lo.expires_on NULLS LAST, lo.code) AS lines
      FROM shipments s JOIN shipment_lines sl ON sl.shipment_id = s.id JOIN sales_order_lines ol ON ol.id = sl.order_line_id
      JOIN products p ON p.id = ol.product_id LEFT JOIN lots lo ON lo.id = sl.lot_id
      WHERE s.order_id = $1 GROUP BY s.id ORDER BY s.created_at`, [o.id])).rows;
   const invoices = (await db.query(
-    `SELECT i.number, i.issued_on, i.due_on, i.total_net, i.total_gross, b.balance FROM invoices i JOIN invoice_balances b ON b.invoice_id = i.id
+    `SELECT i.number, i.kind, i.issued_on, i.due_on, i.total_net, i.total_gross, b.balance FROM invoices i JOIN invoice_balances b ON b.invoice_id = i.id
      WHERE i.order_id = $1 ORDER BY i.issued_on, i.number`, [o.id])).rows;
   const deposits = (await db.query(
     `SELECT p.received_on, p.amount, p.method, p.bank_ref, b.unallocated FROM payments p JOIN payment_balances b ON b.payment_id = p.id
      WHERE p.order_id = $1 ORDER BY p.received_on`, [o.id])).rows;
   const { id: _id, location_id: _loc, ...head } = o;
   const totalNet = round2(lines.reduce((s, l) => s + l.amount_net, 0));
-  const totalTax = round2(lines.reduce((s, l) => s + l.amount_net * Number(l.vat_rate) / 100, 0));
+  // TVA calculée par taux sur la base cumulée, exactement comme sur la facture (sinon les centimes divergent).
+  const totalTax = vatByRate(lines.map((l) => ({ rate: Number(l.vat_rate), amount: l.amount_net }))).tax;
   const toInvoice = (await db.query<{ n: string }>(
     `SELECT COUNT(*) AS n FROM shipment_lines sl JOIN shipments s ON s.id = sl.shipment_id
      WHERE s.order_id = $1 AND s.status = 'shipped' AND sl.qty_shipped > 0
@@ -202,12 +236,12 @@ export async function orderDetail(db: pg.PoolClient, number: string) {
   const totalGross = round2(totalNet + totalTax);
   return { ...head, total_net: totalNet, total_tax: totalTax, total_gross: totalGross,
     to_invoice: Number(toInvoice) > 0, lines, shipments, invoices, deposits,
-    deposit: await depositStatus(db, o.id, totalGross), free_goods: await freeGoodsInfo(db, o.id) };
+    deposit: await depositStatus(db, o.id), free_goods: await freeGoodsInfo(db, o.id) };
 }
 
 export async function invoiceDetail(db: pg.PoolClient, number: string) {
   const i = (await db.query(
-    `SELECT i.id, i.number, i.issued_on, i.due_on, i.total_net, i.total_tax, i.total_gross, i.currency, b.credited, b.paid, b.balance,
+    `SELECT i.id, i.number, i.kind, i.issued_on, i.due_on, i.total_net, i.total_tax, i.total_gross, i.currency, b.credited, b.paid, b.balance,
             p.code AS customer, p.name AS customer_name, p.country AS customer_country, p.vat_number AS customer_vat,
             p.billing_address AS customer_address, o.number AS order_number, o.external_ref AS order_ref, o.ordered_on AS order_date,
             o.shipping_address, t.label AS payment_term_label
@@ -377,7 +411,7 @@ export function registerSales(app: FastifyInstance, { ctx, need }: Guards) {
   app.get('/invoices', { preHandler: need('view', 'invoicing') }, async (req) => {
     const q = z.object({ open: z.enum(['true', 'false']).optional(), customer: z.string().optional() }).parse(req.query);
     return withContext(ctx(req), async (db) => (await db.query(
-      `SELECT i.number, i.issued_on, i.due_on, i.total_net, i.total_gross, b.balance, p.code AS customer, p.name AS customer_name, o.number AS order_number,
+      `SELECT i.number, i.kind, i.issued_on, i.due_on, i.total_net, i.total_gross, b.balance, p.code AS customer, p.name AS customer_name, o.number AS order_number,
               CASE WHEN b.balance <= 0 THEN 'paid' WHEN i.due_on < CURRENT_DATE THEN 'overdue' ELSE 'open' END AS status
        FROM invoices i JOIN invoice_balances b ON b.invoice_id = i.id JOIN parties p ON p.id = i.party_id LEFT JOIN sales_orders o ON o.id = i.order_id
        WHERE ($1::boolean IS NOT TRUE OR b.balance > 0) AND ($2::text IS NULL OR p.code = $2)
@@ -391,7 +425,7 @@ export function registerSales(app: FastifyInstance, { ctx, need }: Guards) {
   app.post('/invoices/:number/payments', { preHandler: need('edit', 'invoicing') }, async (req, reply) => {
     const b = z.object({ amount: num.refine((x) => x > 0), receivedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
       method: z.string().optional(), bankRef: z.string().optional() }).parse(req.body);
-    const detail = await withContext(ctx(req), async (db) => {
+    return idempotent(req, reply, ctx(req), 201, async (db) => {
       const i = (await db.query<{ id: string; party_id: string; balance: string }>(
         `SELECT i.id, i.party_id, b.balance FROM invoices i JOIN invoice_balances b ON b.invoice_id = i.id WHERE i.number = $1 FOR UPDATE OF i`,
         [(req.params as { number: string }).number])).rows[0];
@@ -405,7 +439,6 @@ export function registerSales(app: FastifyInstance, { ctx, need }: Guards) {
       await audit(db, 'invoice', i.id, 'payment', { amount: round2(b.amount), method: b.method });
       return invoiceDetail(db, (req.params as { number: string }).number);
     });
-    return reply.code(201).send(detail);
   });
 
   // Avoir sur une facture : total, ou par article. Option : remettre la marchandise en stock (retour).
@@ -413,7 +446,7 @@ export function registerSales(app: FastifyInstance, { ctx, need }: Guards) {
     const b = z.object({ reason: z.string().min(3, 'motif obligatoire'),
       lines: z.array(z.object({ sku: z.string(), qty: num.refine((x) => x > 0) })).optional(),
       restock: z.boolean().optional(), restockLocation: z.string().optional() }).parse(req.body);
-    const detail = await withContext(ctx(req), async (db) => {
+    return idempotent(req, reply, ctx(req), 201, async (db) => {
       const number = (req.params as { number: string }).number;
       const inv = (await db.query<{ id: string }>('SELECT id FROM invoices WHERE number = $1 FOR UPDATE', [number])).rows[0];
       if (!inv) throw new HttpError(404, 'Facture inconnue');
@@ -435,27 +468,25 @@ export function registerSales(app: FastifyInstance, { ctx, need }: Guards) {
       }
       if (!picks.length) throw new HttpError(409, 'Cette facture est déjà entièrement créditée');
       const restock = b.restock || b.restockLocation ? await warehouse(db, b.restockLocation || undefined) : null;
+      // Montants calculés avant d'écrire : l'avoir est inséré une fois, complet (la base refuse ensuite toute modification).
+      const rows = picks.map(({ line, qty }) => ({ line, qty, amount: lineAmount(qty, Number(line.unit_price), Number(line.discount_percent)) }));
+      const t = vatByRate(rows.map((r) => ({ rate: Number(r.line.vat_rate), amount: r.amount })));
       const cn = (await db.query<{ id: string; number: string }>(
-        `INSERT INTO credit_notes (brand_id, number, invoice_id, reason, total_net, created_by)
-         VALUES (app_brand(), next_number('credit_note', 'AV'), $1, $2, 0, app_user()) RETURNING id, number`, [inv.id, b.reason])).rows[0]!;
-      let net = 0; const byRate = new Map<number, number>();
-      for (const { line, qty } of picks) {
-        const amount = lineAmount(qty, Number(line.unit_price), Number(line.discount_percent));
+        `INSERT INTO credit_notes (brand_id, number, invoice_id, reason, total_net, total_tax, total_gross, created_by)
+         VALUES (app_brand(), next_number('credit_note', 'AV'), $1, $2, $3, $4, $5, app_user()) RETURNING id, number`,
+        [inv.id, b.reason, t.net, t.tax, t.gross])).rows[0]!;
+      for (const { line, qty, amount } of rows) {
         await db.query(`INSERT INTO credit_note_lines (brand_id, credit_note_id, invoice_line_id, product_id, qty, unit_price, discount_percent, vat_rate, amount_net)
                         VALUES (app_brand(), $1, $2, $3, $4, $5, $6, $7, $8)`,
           [cn.id, line.id, line.product_id, qty, line.unit_price, line.discount_percent, line.vat_rate, amount]);
-        net += amount; byRate.set(Number(line.vat_rate), (byRate.get(Number(line.vat_rate)) ?? 0) + amount);
         if (restock) {
           await db.query(`INSERT INTO stock_movements (brand_id, product_id, location_id, lot_id, qty, kind, reason, source_type, source_id, created_by)
                           VALUES (app_brand(), $1, $2, $3, $4, 'return', $5, 'credit_note', $6, app_user())`,
             [line.product_id, restock, line.lot_id, qty, b.reason, cn.id]);
         }
       }
-      const tax = round2([...byRate].reduce((s, [rate, base]) => s + round2(base * rate / 100), 0));
-      await db.query('UPDATE credit_notes SET total_net = $2, total_tax = $3, total_gross = $4 WHERE id = $1', [cn.id, round2(net), tax, round2(net + tax)]);
-      await audit(db, 'credit_note', cn.id, 'issue', { invoice: number, total_net: round2(net), reason: b.reason, restock: !!restock });
+      await audit(db, 'credit_note', cn.id, 'issue', { invoice: number, total_net: t.net, reason: b.reason, restock: !!restock });
       return { credit_note: cn.number, invoice: await invoiceDetail(db, number) };
     });
-    return reply.code(201).send(detail);
   });
 }

@@ -25,16 +25,15 @@ export class CostEngine {
 
   static async load(db: pg.PoolClient, settings: BrandSettings): Promise<CostEngine> {
     const days = settings.costing.quoteWarningDays;
-    const [arts, bomRows, lineRows, supRows, breakRows] = await Promise.all([
-      db.query<Article>(`SELECT id, sku, legacy_ref, name, kind::text AS kind, unit, unit_cost FROM products`),
-      db.query(`SELECT b.id, b.product_id, b.version, b.processing_cost, b.output_qty, s.code AS sub, s.name AS sub_name
-                FROM boms b LEFT JOIN parties s ON s.id = b.subcontractor_id WHERE b.active`),
-      db.query(`SELECT l.bom_id, l.component_id, l.qty, l.scrap_pct FROM bom_lines l JOIN boms b ON b.id = l.bom_id WHERE b.active`),
-      db.query(`SELECT ps.id, ps.product_id, ps.unit_price, ps.moq, ps.source::text AS source, ps.source_ref, ps.quoted_on::text, ps.valid_until::text,
+    // Une connexion ne traite qu'une requête à la fois : on les enchaîne (Promise.all sur un même client est refusé par pg 9).
+    const arts = await db.query<Article>(`SELECT id, sku, legacy_ref, name, kind::text AS kind, unit, unit_cost FROM products`);
+    const bomRows = await db.query(`SELECT b.id, b.product_id, b.version, b.processing_cost, b.output_qty, s.code AS sub, s.name AS sub_name
+                FROM boms b LEFT JOIN parties s ON s.id = b.subcontractor_id WHERE b.active`);
+    const lineRows = await db.query(`SELECT l.bom_id, l.component_id, l.qty, l.scrap_pct FROM bom_lines l JOIN boms b ON b.id = l.bom_id WHERE b.active`);
+    const supRows = await db.query(`SELECT ps.id, ps.product_id, ps.unit_price, ps.moq, ps.source::text AS source, ps.source_ref, ps.quoted_on::text, ps.valid_until::text,
                        ps.valid_until < CURRENT_DATE AS expired, ps.valid_until < CURRENT_DATE + $1::int AS soon, v.code, v.name
-                FROM product_suppliers ps JOIN parties v ON v.id = ps.vendor_id WHERE ps.is_default`, [days]),
-      db.query(`SELECT product_supplier_id, min_qty, unit_price FROM supplier_price_breaks ORDER BY min_qty`),
-    ]);
+                FROM product_suppliers ps JOIN parties v ON v.id = ps.vendor_id WHERE ps.is_default`, [days]);
+    const breakRows = await db.query(`SELECT product_supplier_id, min_qty, unit_price FROM supplier_price_breaks ORDER BY min_qty`);
     const articles = new Map(arts.rows.map((a) => [a.id, a]));
     const bySku = new Map<string, Article>();
     for (const a of arts.rows) if (a.legacy_ref) bySku.set(a.legacy_ref, a);

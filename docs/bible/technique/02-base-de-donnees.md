@@ -1,6 +1,6 @@
 ---
 titre: Base de données, tenants et statuts
-mise_a_jour: 15/12/2026
+mise_a_jour: 18/12/2026
 ---
 
 # Base de données, tenants et statuts
@@ -10,6 +10,8 @@ mise_a_jour: 15/12/2026
 ## Comment la marque est posée
 
 Chaque requête passe par `withContext({ brandId, userId })` (`src/db/pool.ts`) : une transaction qui pose `app.brand_id` et `app.user_id`. Les fonctions `app_brand()` et `app_user()` les relisent dans les règles RLS.
+
+**Inaltérables** (depuis 0018) : `stock_movements`, `invoices` (sauf l'état), `invoice_lines`, `invoice_installments`, `credit_notes`, `credit_note_lines`, `payments`, `payment_allocations` refusent `UPDATE` et `DELETE`. Voir la fiche 07.
 
 **Piège** : une migration qui modifie des données d'une table en `FORCE ROW LEVEL SECURITY` ne touche aucune ligne. Il faut lever `FORCE` le temps de l'`UPDATE` (exemple : `0009`).
 
