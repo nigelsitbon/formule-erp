@@ -19,6 +19,7 @@ interface Sheet {
   boms?: Bom[];
   prices?: { channel: string; unit_price: string; valid_from: string; ratio?: number | null; suggested?: number | null }[];
   ref_cost?: number | null;
+  avg_cost?: string | null;
   stock?: { location: string; lot: string | null; qty: string }[];
 }
 
@@ -99,6 +100,8 @@ export function ProductSheet({ sku }: { sku: string; me: Me }) {
           { key: 'valid_from', label: 'Depuis le', align: 'right' as const, mono: true, render: (r: { valid_from: string }) => new Date(r.valid_from).toLocaleDateString('fr-FR') },
         ]} />}
 
+      {current === 'suppliers' && sheet.avg_cost !== undefined && <p className="app-muted">
+        Coût d'achat réel (moyenne pondérée des réceptions) : {sheet.avg_cost === null ? 'pas encore de réception' : <strong className="app-mono">{euro(sheet.avg_cost, 3)}</strong>}</p>}
       {current === 'suppliers' && <Table density="compact" rowKey="vendor" rows={sheet.suppliers!}
         empty={<EmptyState icon="download" title="Aucun fournisseur" description="Ce produit n'a pas de fournisseur enregistré." />}
         columns={[

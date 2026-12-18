@@ -9,13 +9,13 @@ interface Company { legalName: string; address: string; siren: string; vatNumber
 const date = (d: string | null | undefined) => (d ? new Date(d).toLocaleDateString('fr-FR') : '—');
 const EU = new Set(['AT', 'BE', 'BG', 'CY', 'CZ', 'DE', 'DK', 'EE', 'ES', 'FI', 'GR', 'HR', 'HU', 'IE', 'IT', 'LT', 'LU', 'LV', 'MT', 'NL', 'PL', 'PT', 'RO', 'SE', 'SI', 'SK']);
 
-function useCompany() {
+export function useCompany() {
   const [c, setC] = React.useState<Company | null>(null);
   React.useEffect(() => { api<{ company?: Company }>('/settings/brand').then((s) => setC(s.company ?? null)).catch(() => null); }, []);
   return c;
 }
 
-function Toolbar({ back, missing }: { back: string; missing: string[] }) {
+export function Toolbar({ back, missing }: { back: string; missing: string[] }) {
   return (
     <div className="app-noprint app-stack">
       <div className="app-row app-doc__toolbar">
@@ -28,7 +28,7 @@ function Toolbar({ back, missing }: { back: string; missing: string[] }) {
   );
 }
 
-function Seller({ c }: { c: Company | null }) {
+export function Seller({ c }: { c: Company | null }) {
   if (!c) return null;
   return (
     <div className="app-doc__seller">
@@ -39,7 +39,7 @@ function Seller({ c }: { c: Company | null }) {
   );
 }
 
-function Footer({ c }: { c: Company | null }) {
+export function Footer({ c }: { c: Company | null }) {
   if (!c) return null;
   const bits = [c.legalName, c.legalForm, c.rcs || (c.siren && `SIREN ${c.siren}`), c.vatNumber && `TVA ${c.vatNumber}`].filter(Boolean);
   return <footer className="app-doc__footer">{bits.join(' · ')}</footer>;

@@ -21,6 +21,7 @@ import { registerBoms } from './routes/boms.js';
 import { KINDS, loadSettings, nextCode, saveSettings } from './brand-settings.js';
 import { registerSales } from './routes/sales.js';
 import { registerFulfilment } from './routes/fulfilment.js';
+import { registerPurchasing } from './routes/purchasing.js';
 import { registerFreeGoods } from './routes/free-goods.js';
 import { registerReprise, repriseAvailable } from './routes/reprise.js';
 
@@ -387,6 +388,7 @@ export function buildApp(opts: AppOptions) {
   registerSettings(app, { auth, ctx, need });
   registerSales(app, { auth, ctx, need });
   registerFulfilment(app, { auth, ctx, need });
+  registerPurchasing(app, { auth, ctx, need });
   registerBoms(app, { auth, ctx, need });
   registerFreeGoods(app, { auth, ctx, need });
   registerReprise(app, { auth, ctx, need });
