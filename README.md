@@ -91,6 +91,12 @@ Les opérations qui créent de l'argent, du stock ou une pièce acceptent l'en-t
 | GET | `/shipments/:number` | Bon de livraison (impression) |
 | POST | `/shipments/:number/confirm`, `/cancel` | Le dépôt confirme ce qui est parti (une ligne absente compte zéro, l'écart reste écrit) ; ou annuler un BL pas parti |
 | POST | `/orders/:number/invoice` | Facture de ce qui est parti : échéances selon les conditions, acomptes affectés |
+| GET | `/vendors`, `/purchasing/catalogue?vendor=` | Fournisseurs ; tarif d'un fournisseur (réf., paliers, minimum, stock, en commande) |
+| GET, POST | `/purchase-orders` | Commandes fournisseurs ; création en brouillon au prix du palier atteint |
+| GET, PUT | `/purchase-orders/:number` | Détail avec réceptions ; modification tant qu'elle est en brouillon |
+| POST | `/purchase-orders/:number/send` | Envoyée au fournisseur (figée) |
+| POST | `/purchase-orders/:number/receipts` | Réception par lot (lot obligatoire si suivi), refus motivé, sur-livraison explicite ; recalcule le coût moyen pondéré |
+| POST | `/purchase-orders/:number/close` | Solder le reliquat ou annuler, motif obligatoire |
 | POST | `/import/catalogue` | Import du classeur Excel modèle (`?dryRun=true` pour vérifier sans enregistrer) |
 
 ## Droits par rôle

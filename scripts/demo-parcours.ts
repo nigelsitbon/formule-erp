@@ -3,6 +3,7 @@
 //   CD-000001 export, bloquée en attente d'acompte          CD-000002 export, acompte reçu, BL à préparer au dépôt
 //   CD-000003 France, partie avec un écart, facturée          CD-000004 France, soldée et payée
 //   CD-000005 devis à confirmer
+// et trois commandes fournisseurs : CF-000001 reçue en partie chez le façonnier, CF-000002 en retard, CF-000003 brouillon.
 // Usage : DATABASE_URL=... npm run demo   (base de démonstration ou locale, jamais celle d'une vraie marque)
 import { buildApp } from '../src/app.js';
 import { migrate } from '../src/db/migrate.js';
@@ -82,6 +83,27 @@ await call('POST', `/invoices/${f2.number}/payments`, { amount: f2.balance, meth
 // 5. Devis.
 await call('POST', '/orders', { customer: 'INSTITUT-ROSE', lines: [{ sku: 'PF-00001', qty: 12 }, { sku: 'PF-00002', qty: 6 }] });
 
+// Achats : fournisseurs de composants, un façonnier qui reçoit directement, trois commandes à des étapes différentes.
+await call('POST', '/parties', { code: 'VERRERIE', name: 'Verrerie Démo', roles: ['vendor'], country: 'FR', billingAddress: '1 route du Verre\n59000 Lille' });
+await call('POST', '/parties', { code: 'COOP-ARGAN', name: 'Coopérative Démo', roles: ['vendor'], country: 'MA' });
+await call('POST', '/parties', { code: 'FACONNIER', name: 'Façonnier Démo', roles: ['subcontractor'], country: 'FR' });
+await call('POST', '/locations', { code: 'FAC-DEMO', name: 'Chez Façonnier Démo', kind: 'subcontractor', partyCode: 'FACONNIER' });
+await call('POST', '/products', { sku: 'AC-00001', name: 'Pot verre 50 ml', kind: 'packaging' });
+await call('POST', '/products', { sku: 'AC-00002', name: 'Couvercle bois 50 ml', kind: 'packaging' });
+await call('POST', '/products', { sku: 'MP-00001', name: 'Huile d’argan vierge (kg)', kind: 'raw_material' });
+await call('POST', '/products/AC-00001/suppliers', { vendorCode: 'VERRERIE', vendorRef: 'VD-50', unitPrice: 0.32, moq: 5000, breaks: [{ minQty: 10000, unitPrice: 0.27 }] });
+await call('POST', '/products/AC-00002/suppliers', { vendorCode: 'VERRERIE', vendorRef: 'VD-CB50', unitPrice: 0.45, moq: 2000 });
+await call('POST', '/products/MP-00001/suppliers', { vendorCode: 'COOP-ARGAN', vendorRef: 'ARG-V', unitPrice: 21 });
+// Livrée en partie chez le façonnier, avec des pots refusés.
+await call('POST', '/purchase-orders', { vendor: 'VERRERIE', location: 'FAC-DEMO', expectedOn: '2027-01-10', lines: [{ sku: 'AC-00001', qty: 12000 }, { sku: 'AC-00002', qty: 12000 }] });
+await call('POST', '/purchase-orders/CF-000001/send', { vendorRef: 'CONF-8812' });
+await call('POST', '/purchase-orders/CF-000001/receipts', { deliveryNote: 'BL-VD-301', lines: [
+  { sku: 'AC-00001', qty: 7500, refused: 300, refusedReason: 'Pots rayés' }, { sku: 'AC-00002', qty: 12000 }] });
+// Envoyée, en attente (en retard).
+await call('POST', '/purchase-orders', { vendor: 'COOP-ARGAN', expectedOn: '2026-12-10', lines: [{ sku: 'MP-00001', qty: 80 }] });
+await call('POST', '/purchase-orders/CF-000002/send');
+// Brouillon.
+await call('POST', '/purchase-orders', { vendor: 'VERRERIE', lines: [{ sku: 'AC-00001', qty: 6000 }] });
 // 6. Facture d'acompte sur la commande export bloquée (le client en a besoin pour payer), et une condition de paiement maison.
 await call('POST', '/orders/CD-000001/deposit-invoice', {});
 await call('POST', '/payment-terms', { code: 'AC40', label: '40 % avant enlèvement, solde à 60 jours fin de mois', installments: [

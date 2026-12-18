@@ -140,7 +140,7 @@ export function registerCatalogue(app: FastifyInstance, { auth, ctx, need }: Gua
     return reply.code(201).send(row);
   });
 
-  app.get('/locations', { preHandler: need('view', 'stock', 'production') }, async (req) =>
+  app.get('/locations', { preHandler: need('view', 'stock', 'production', 'purchasing') }, async (req) =>
     withContext(ctx(req), async (db) =>
       (await db.query(`SELECT l.id, l.code, l.name, l.kind, p.code AS party FROM locations l
                        LEFT JOIN parties p ON p.id = l.party_id ORDER BY l.code`)).rows));
@@ -240,7 +240,9 @@ export function registerCatalogue(app: FastifyInstance, { auth, ctx, need }: Gua
       if (seeCosts) {
         await db.query(`INSERT INTO audit_log (brand_id, actor_id, entity, entity_id, action) VALUES (app_brand(), app_user(), 'product', $1, 'view_costs')`, [product.id]);
       }
-      return { product, suppliers, boms, prices, stock, ref_cost: refCost };
+      // Coût d'achat réel : coût moyen pondéré des réceptions fournisseurs (vu seulement par qui voit les coûts).
+      const avgCost = !seeCosts ? undefined : (await db.query<{ avg_cost: string | null }>('SELECT avg_cost FROM products WHERE id = $1', [product.id])).rows[0]!.avg_cost;
+      return { product, suppliers, boms, prices, stock, ref_cost: refCost, avg_cost: avgCost };
     });
   });
 

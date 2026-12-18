@@ -26,11 +26,14 @@ Tout ce qu'il faut pour reprendre le code ou se servir de l'outil, au même endr
 3. [Sécurité des connexions](technique/03-securite-connexions.md)
 4. [Démarrer, tester, déployer](technique/04-demarrer-tester-deployer.md)
 5. [Reprise des données Business Central](technique/05-reprise-bc.md)
+6. [Ventes et achats, de la commande à la facture](technique/06-ventes-et-achats.md)
 7. [Solidité de l'architecture, revue du 18/12/2026](technique/07-solidite-architecture.md)
 
 ### Mini-tutos
 1. [Se connecter, se déconnecter, compte verrouillé](tutos/connexion.md) : tous les rôles
 2. [Couper les connexions d'un membre](tutos/couper-connexions-membre.md) : direction
+3. [Saisir une commande, l'expédier, la facturer](tutos/commande-expedition-facture.md) : commercial, ADV, comptabilité
+4. [Commander à un fournisseur et réceptionner](tutos/achats-receptions.md) : appro, supply, stock
 5. [Le dépôt signale un écart sur un bon de livraison](tutos/ecart-depot.md) : ADV, stock
 6. [Créer ou modifier des conditions de paiement](tutos/conditions-paiement.md) : comptabilité, direction
 7. [Faire une facture d'acompte](tutos/facture-acompte.md) : comptabilité, ADV
@@ -42,13 +45,12 @@ Tout ce qu'il faut pour reprendre le code ou se servir de l'outil, au même endr
 | Importer le catalogue depuis Excel | direction, stock | import en 2 temps, correspondance des colonnes |
 | Créer un article et sa codification | stock, supply | types d'articles, code figé, ancienne référence |
 | Nomenclature et coût de revient | supply, stock | façonniers, séries, coffrets à plusieurs niveaux |
-| Saisir une commande, expédier, facturer | commercial, ADV | devis, commande, envoi partiel, facture, avoir, paiement |
 | Paramétrer une gratuité 6+1 | marketing, direction | règles, exclusions, arrondi |
 | Régler les droits par rôle | direction | matrice rôle × domaine |
 
 ## À écrire (prochaines livraisons)
 
-Logistique multi-logisticiens, copie BC vers l'outil, achats et réceptions, OF en deux étapes, Shopify, export comptable, archivage des fiches.
+Logistique multi-logisticiens, échange de fichiers Le Roy, OF en deux étapes, Shopify, export comptable, archivage des fiches.
 
 ## Schéma de référence
 
