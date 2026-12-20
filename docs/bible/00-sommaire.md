@@ -1,6 +1,6 @@
 ---
 titre: La bible de Formule ERP
-mise_a_jour: 18/12/2026
+mise_a_jour: 20/12/2026
 ---
 
 # La bible de Formule ERP
@@ -38,6 +38,8 @@ Tout ce qu'il faut pour reprendre le code ou se servir de l'outil, au même endr
 5. [Le dépôt signale un écart sur un bon de livraison](tutos/ecart-depot.md) : ADV, stock
 6. [Créer ou modifier des conditions de paiement](tutos/conditions-paiement.md) : comptabilité, direction
 7. [Faire une facture d'acompte](tutos/facture-acompte.md) : comptabilité, ADV
+8. [Suivre les échanges de fichiers avec le dépôt](tutos/echanges-depot.md) : stock, ADV
+9. [Régler un rapprochement de stock avec le dépôt](tutos/rapprochement-stock.md) : stock, supply
 
 ## À écrire (fonctionnalités déjà codées)
 

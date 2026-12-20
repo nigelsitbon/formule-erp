@@ -93,6 +93,40 @@ async function prepareShipment(db: pg.PoolClient, o: { id: string; number: strin
   return s;
 }
 
+// Le dépôt a servi d'autres lots que celui réservé (cas Le Roy) : le stock sort des lots réellement partis, et la ligne
+// de BL garde la trace des lots pour un éventuel rappel. Lot inconnu de l'ERP ou sans stock suffisant : la sortie se fait
+// sur le lot réservé, avec une note ; l'expédition n'est pas bloquée et le rapprochement de stock corrigera.
+async function shipActualLots(db: pg.PoolClient, l: { lineId: string; productId: string; locationId: string; reservedLot: string | null; shipmentId: string },
+  actual: { lot: string | null; qty: number }[]) {
+  const move = (lotId: string | null, qty: number) => removeStock(db, { productId: l.productId, locationId: l.locationId, lotId, qty, kind: 'shipment',
+    sourceType: 'shipment', sourceId: l.shipmentId });
+  for (const a of actual) {
+    if (a.qty <= 0) continue;
+    const lotId = a.lot ? (await db.query<{ id: string }>('SELECT id FROM lots WHERE product_id = $1 AND code = $2', [l.productId, a.lot])).rows[0]?.id ?? null : null;
+    let used = lotId ?? l.reservedLot;
+    let note: string | null = null;
+    if (a.lot && !lotId) note = `Lot ${a.lot} inconnu de l'ERP : sorti sur le lot réservé`;
+    if (lotId && lotId !== l.reservedLot) {
+      // Essai sur le lot annoncé, dans un point de reprise : s'il manque de stock (ou bouscule un autre BL), on revient en arrière.
+      await db.query('SAVEPOINT actual_lot');
+      try {
+        await move(lotId, a.qty);
+        await db.query('RELEASE SAVEPOINT actual_lot');
+      } catch (e) {
+        if (!(e instanceof HttpError)) throw e;
+        await db.query('ROLLBACK TO SAVEPOINT actual_lot');
+        used = l.reservedLot;
+        note = `Lot ${a.lot} sans stock suffisant dans l'ERP : sorti sur le lot réservé`;
+        await move(used, a.qty);
+      }
+    } else {
+      await move(used, a.qty);
+    }
+    await db.query(`INSERT INTO shipment_line_lots (brand_id, shipment_line_id, lot_id, lot_code, qty, note) VALUES (app_brand(), $1, $2, $3, $4, $5)`,
+      [l.lineId, used, a.lot, a.qty, note]);
+  }
+}
+
 export const confirmInput = z.object({
   // Sans lignes : tout ce qui était demandé est parti. Avec lignes : ce que le dépôt a confirmé, le reste compte zéro.
   // action : ce qu'on fait du non-parti (voir migration 0018). Par défaut « à vérifier » : on ne promet pas un stock douteux.
@@ -103,7 +137,10 @@ export const confirmInput = z.object({
   tracking: z.string().optional(),
 });
 
-export async function confirmShipment(db: pg.PoolClient, number: string, b: z.infer<typeof confirmInput>) {
+// actualLots (fichier du dépôt quand c'est lui qui choisit le lot) : par ligne de BL, les lots réellement partis.
+// La quantité partie de la ligne doit être leur somme ; le stock sort de ces lots (voir shipActualLots).
+export async function confirmShipment(db: pg.PoolClient, number: string, b: z.infer<typeof confirmInput>,
+  actualLots?: Map<string, { lot: string | null; qty: number }[]>) {
   const s = (await db.query<{ id: string; status: string; order_id: string; location_id: string }>(
     'SELECT id, status, order_id, location_id FROM shipments WHERE number = $1 FOR UPDATE', [number])).rows[0];
   if (!s) throw new HttpError(404, `Bon de livraison inconnu : ${number}`);
@@ -145,7 +182,9 @@ export async function confirmShipment(db: pg.PoolClient, number: string, b: z.in
     // La réservation attachée au BL est soldée d'abord : ce qui n'est pas parti redevient du reliquat sur la commande.
     await db.query('DELETE FROM stock_reservations WHERE shipment_line_id = $1', [l.id]);
     if (shipped > 0) {
-      await removeStock(db, { productId: l.product_id, locationId: s.location_id, lotId: l.lot_id, qty: shipped, kind: 'shipment',
+      const actual = actualLots?.get(l.id);
+      if (actual) await shipActualLots(db, { lineId: l.id, productId: l.product_id, locationId: s.location_id, reservedLot: l.lot_id, shipmentId: s.id }, actual);
+      else await removeStock(db, { productId: l.product_id, locationId: s.location_id, lotId: l.lot_id, qty: shipped, kind: 'shipment',
         sourceType: 'shipment', sourceId: s.id });
       await db.query('UPDATE sales_order_lines SET qty_shipped = qty_shipped + $2 WHERE id = $1', [l.order_line_id, shipped]);
     }
@@ -173,12 +212,15 @@ async function shipmentDetail(db: pg.PoolClient, number: string) {
      FROM shipments s JOIN sales_orders o ON o.id = s.order_id JOIN parties p ON p.id = o.party_id
      JOIN locations l ON l.id = s.location_id LEFT JOIN users u ON u.id = s.created_by WHERE s.number = $1`, [number])).rows[0];
   if (!s) throw new HttpError(404, `Bon de livraison inconnu : ${number}`);
+  const parcels = (await db.query(`SELECT carrier, tracking, weight_kg, cod_amount FROM shipment_parcels WHERE shipment_id = $1 ORDER BY created_at`, [s.id])).rows;
   const lines = (await db.query(
-    `SELECT p.sku, p.name, p.ean, lo.code AS lot, lo.expires_on, sl.qty_requested, sl.qty_shipped, sl.gap_reason
+    `SELECT p.sku, p.name, p.ean, lo.code AS lot, lo.expires_on, sl.qty_requested, sl.qty_shipped, sl.gap_reason,
+            (SELECT json_agg(json_build_object('lot', COALESCE(x.lot_code, xl.code), 'qty', x.qty, 'note', x.note) ORDER BY x.created_at)
+             FROM shipment_line_lots x LEFT JOIN lots xl ON xl.id = x.lot_id WHERE x.shipment_line_id = sl.id) AS lots_shipped
      FROM shipment_lines sl JOIN sales_order_lines ol ON ol.id = sl.order_line_id JOIN products p ON p.id = ol.product_id
      LEFT JOIN lots lo ON lo.id = sl.lot_id WHERE sl.shipment_id = $1 ORDER BY ol.seq, lo.expires_on NULLS LAST, lo.code`, [s.id])).rows;
   const { id: _id, ...head } = s;
-  return { ...head, lines };
+  return { ...head, lines, parcels };
 }
 
 export function registerFulfilment(app: FastifyInstance, { ctx, need }: Guards) {

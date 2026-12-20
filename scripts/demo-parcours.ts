@@ -109,6 +109,18 @@ await call('POST', '/orders/CD-000001/deposit-invoice', {});
 await call('POST', '/payment-terms', { code: 'AC40', label: '40 % avant enlèvement, solde à 60 jours fin de mois', installments: [
   { percent: 40, beforeShipment: true }, { percent: 60, days: 60, basis: 'end_of_month' }] });
 
+const SKUS = products.map((p) => p[0] as string);
+// 7. Logisticien : le dépôt branché sur le traducteur Le Roy (fichiers déposés à la main), le dépôt choisit ses lots.
+//    BL-000001 part au dépôt ; un compte rendu arrive avec une ligne pour un BL inconnu ; un état de stock montre deux écarts.
+await call('PUT', '/logistics/connectors/DEPOT', { adapter: 'leroy', transport: 'manual', lotPolicy: 'depot' });
+await call('PUT', '/logistics/connectors/DEPOT/item-codes', { codes: [{ sku: SKUS[0]!, code: 'LR-00117' }] });
+await call('POST', '/logistics/connectors/DEPOT/push');
+await call('POST', '/logistics/connectors/DEPOT/files', { fileName: 'SABPRP321.csv', content:
+  'Commande;Ligne;Reference client;Ref Lot;Qte préparée;Date\nEX26099999;1-001;' + SKUS[1] + ';26.0175;12;20261215\n' });
+const levels: { sku: string; location: string; lot: string | null; qty: string }[] = await call('GET', '/stock?location=DEPOT');
+const snap = levels.map((l, i) => `2026-12-19;${l.sku};${l.lot ?? ''};${Number(l.qty) - (i === 0 ? 6 : i === 2 ? -2 : 0)}`);
+await call('POST', '/logistics/connectors/DEPOT/files', { fileName: 'SABSTK20261219.csv', content: [...snap, '2026-12-19;AR009999;Z1;4'].join('\n') + '\n' });
+
 console.log('Marque « Maison Démo » prête. Connexion : demo@formule.test / demo-formule-2027');
 await app.close();
 await closePool();

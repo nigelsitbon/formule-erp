@@ -10,6 +10,7 @@ import { Home } from './pages/Home';
 import { Sales } from './pages/Sales';
 import { Production } from './pages/Production';
 import { Purchasing } from './pages/Purchasing';
+import { Stock } from './pages/Stock';
 
 export interface Me {
   brand: { id: string; name: string; slug: string };
@@ -86,6 +87,7 @@ export function App() {
   else if (section === 'sales') page = <Sales me={me} route={route} />;
   else if (section === 'purchasing') page = <Purchasing me={me} route={route} />;
   else if (section === 'production') page = <Production me={me} route={route} />;
+  else if (section === 'stock') page = <Stock me={me} route={route} />;
   else if (section === 'settings') page = <Settings me={me} tab={route[1]} onChanged={load} />;
   else page = <EmptyState icon="clock" title={`${me.menus.find((m) => m.key === section)?.label} arrive bientôt`} description="Cet écran fait partie des prochaines étapes du MVP." />;
 

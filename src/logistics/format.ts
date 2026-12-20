@@ -9,6 +9,7 @@
 //   retour  StockSnapshot   état de stock du dépôt à une date, par article et par lot, pour le rapprochement
 
 export interface PrepOrderLine {
+  shipmentLineId?: string;   // interne : relie la ligne-rang à la ligne de BL, jamais écrit dans le fichier
   lineRef: string;      // référence de ligne stable : n° de ligne de commande + rang du lot (ex. 3-001, 3-002)
   code: string;         // code article chez le logisticien (correspondance par dépôt, sinon notre code)
   sku: string;
@@ -28,10 +29,17 @@ export interface PrepOrder {
   lines: PrepOrderLine[];
 }
 
+// Une même ligne-rang peut revenir sur plusieurs lignes, une par lot réellement servi.
 export interface PrepReportLine { lineNo: number; lineRef: string | null; code: string; lot: string | null; qty: number }
 export interface PrepReport { shipment: string; preparedOn: string | null; lines: PrepReportLine[] }
 
-export interface TrackingReport { shipment: string; carrier: string; tracking: string; shippedOn: string | null }
+export interface TrackingReport {
+  shipment: string; carrier: string;
+  tracking: string | null;      // null : pas de n° de suivi (messagerie)
+  shippedOn: string | null;
+  weightKg?: number | null;
+  codAmount?: number | null;    // contre-remboursement
+}
 
 export interface StockSnapshotLine { lineNo: number; code: string; lot: string | null; qty: number }
 export interface StockSnapshot { asOf: string; lines: StockSnapshotLine[] }
@@ -58,6 +66,19 @@ export interface LogisticsAdapter {
   writePrepOrder(o: PrepOrder): { fileName: string; content: string };
   readFile(fileName: string, content: string): ParsedFile;   // lève une erreur si le fichier n'est pas reconnu
 }
+
+// Fichiers des logisticiens : souvent en Latin-1 (SABEX de Le Roy), parfois en UTF-8 (SABPRP). On essaie UTF-8 strict,
+// sinon Latin-1 : les deux se lisent sans perdre un accent.
+export function decodeFile(bytes: Uint8Array): string {
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes).replace(/^\uFEFF/, ''); }
+  catch { return new TextDecoder('latin1').decode(bytes); }
+}
+
+// Lot : vide ou « . » (article non suivi par lot chez Le Roy) = pas de lot.
+export const cleanLot = (raw: string | undefined | null) => {
+  const s = (raw ?? '').trim();
+  return s === '' || s === '.' ? null : s;
+};
 
 // Quantités : virgule ou point décimal, jamais négatives.
 export function parseQty(raw: string): number | null {
