@@ -22,12 +22,12 @@ import { transportFor } from './transport.js';
 
 interface Connector {
   id: string; location_id: string; location: string; adapter: string; transport: string;
-  settings: unknown; secret_ref: string | null; active: boolean;
+  settings: unknown; secret_ref: string | null; active: boolean; lot_policy: 'erp' | 'depot';
 }
 
 export async function loadConnector(db: pg.PoolClient, locationId: string): Promise<Connector> {
   const c = (await db.query<Connector>(
-    `SELECT c.id, c.location_id, l.code AS location, c.adapter, c.transport, c.settings, c.secret_ref, c.active
+    `SELECT c.id, c.location_id, l.code AS location, c.adapter, c.transport, c.settings, c.secret_ref, c.active, c.lot_policy
      FROM warehouse_connectors c JOIN locations l ON l.id = c.location_id WHERE c.location_id = $1`, [locationId])).rows[0];
   if (!c) throw new HttpError(404, "Ce dépôt n'a pas de connecteur logisticien");
   return c;
@@ -58,8 +58,8 @@ export async function buildPrepOrder(db: pg.PoolClient, shipmentId: string): Pro
             to_char(o.requested_on, 'YYYY-MM-DD') AS requested_on,
             COALESCE(o.shipping_address, p.shipping_address, p.billing_address) AS address, p.code, p.name, p.country
      FROM shipments s JOIN sales_orders o ON o.id = s.order_id JOIN parties p ON p.id = o.party_id WHERE s.id = $1`, [shipmentId])).rows[0]!;
-  const rows = (await db.query<{ seq: number; sku: string; name: string; code: string; lot: string | null; expires_on: string | null; qty: string }>(
-    `SELECT ol.seq, p.sku, p.name, COALESCE(w.external_code, p.sku) AS code, lo.code AS lot,
+  const rows = (await db.query<{ id: string; seq: number; sku: string; name: string; code: string; lot: string | null; expires_on: string | null; qty: string }>(
+    `SELECT sl.id, ol.seq, p.sku, p.name, COALESCE(w.external_code, p.sku) AS code, lo.code AS lot,
             to_char(lo.expires_on, 'YYYY-MM-DD') AS expires_on, sl.qty_requested AS qty
      FROM shipment_lines sl JOIN sales_order_lines ol ON ol.id = sl.order_line_id JOIN products p ON p.id = ol.product_id
      LEFT JOIN lots lo ON lo.id = sl.lot_id
@@ -70,7 +70,7 @@ export async function buildPrepOrder(db: pg.PoolClient, shipmentId: string): Pro
   const lines = rows.map((r) => {
     const k = (rank.get(r.seq) ?? 0) + 1;
     rank.set(r.seq, k);
-    return { lineRef: `${r.seq}-${String(k).padStart(3, '0')}`, code: r.code, sku: r.sku, name: r.name, qty: Number(r.qty), lot: r.lot, expiresOn: r.expires_on };
+    return { shipmentLineId: r.id, lineRef: `${r.seq}-${String(k).padStart(3, '0')}`, code: r.code, sku: r.sku, name: r.name, qty: Number(r.qty), lot: r.lot, expiresOn: r.expires_on };
   });
   return { shipment: h.number, order: h.order, customerRef: h.external_ref, createdOn: h.created_on, requestedOn: h.requested_on,
     shipTo: { code: h.code, name: h.name, address: h.address, country: h.country }, lines };
@@ -197,7 +197,7 @@ async function applyItem(ctx: Context, m: { id: string; location_id: string; fil
          WHERE integration_message_items.status = 'error' RETURNING id`, [m.id, item.key, item.lineNos]);
       if (!claim.rowCount) return;
       let out: ItemOutcome;
-      if (item.kind === 'prep_report') out = await applyPrepReport(db, m.location_id, item.data);
+      if (item.kind === 'prep_report') out = await applyPrepReport(db, m.location_id, item.data, (await loadConnector(db, m.location_id)).lot_policy);
       else if (item.kind === 'tracking') out = await applyTracking(db, m.location_id, m.id, item.data);
       else out = await applyStockSnapshot(db, m.location_id, m.id, item.data);
       await db.query('UPDATE integration_message_items SET status = $2, detail = $3, updated_at = now() WHERE id = $1',
@@ -217,49 +217,74 @@ async function shipmentAt(db: pg.PoolClient, locationId: string, number: string)
 }
 
 // Compte rendu de préparation → confirmation du BL (même règle qu'à l'écran : ligne absente = zéro parti, écart mis de côté).
-async function applyPrepReport(db: pg.PoolClient, locationId: string, r: PrepReport): Promise<ItemOutcome> {
+//   lot_policy = erp    le dépôt doit servir le lot de l'ordre ; un autre lot est une erreur
+//   lot_policy = depot  le dépôt choisit (Le Roy) : une ligne-rang peut revenir avec plusieurs lots, le stock sort des lots partis
+async function applyPrepReport(db: pg.PoolClient, locationId: string, r: PrepReport, lotPolicy: 'erp' | 'depot'): Promise<ItemOutcome> {
   const s = await shipmentAt(db, locationId, r.shipment);
   if (s.status !== 'to_prepare') throw new Error(`${r.shipment} est déjà ${s.status === 'shipped' ? 'confirmé' : 'annulé'} dans l'ERP : à vérifier`);
-  const sent = (await db.query<{ order: PrepOrder }>(
+  const stored = (await db.query<{ order: PrepOrder }>(
     `SELECT payload->'order' AS order FROM integration_messages
-     WHERE location_id = $1 AND direction = 'out' AND kind = 'prep_order' AND external_ref = $2`, [locationId, r.shipment])).rows[0]?.order
-    ?? await buildPrepOrder(db, s.id);
+     WHERE location_id = $1 AND direction = 'out' AND kind = 'prep_order' AND external_ref = $2`, [locationId, r.shipment])).rows[0]?.order;
+  const sent = stored?.lines.every((l) => l.shipmentLineId) ? stored : await buildPrepOrder(db, s.id);
   const byRef = new Map(sent.lines.map((l) => [l.lineRef, l]));
-  const lines = [];
+  // Chaque ligne du compte rendu → la ligne de l'ordre qu'elle sert (par ligne-rang, sinon par article).
+  const served = new Map<string, { ref: (typeof sent.lines)[number]; qty: number; lots: { lot: string | null; qty: number }[] }>();
   for (const l of r.lines) {
-    const ref = l.lineRef ? byRef.get(l.lineRef) : undefined;
+    let ref = l.lineRef ? byRef.get(l.lineRef) : undefined;
     if (l.lineRef && !ref) throw new Error(`ligne ${l.lineNo} : ligne-rang ${l.lineRef} absente de l'ordre envoyé`);
-    let sku = ref?.sku;
-    if (!sku) {
-      const p = await productForCode(db, locationId, l.code);
-      if (!p) throw new Error(`ligne ${l.lineNo} : article inconnu « ${l.code} »`);
-      sku = p.sku;
-    }
     if (ref && ref.code !== l.code && ref.sku !== l.code && (await productForCode(db, locationId, l.code))?.sku !== ref.sku) {
       throw new Error(`ligne ${l.lineNo} : ${l.code} préparé au lieu de ${ref.code} (ligne ${l.lineRef})`);
     }
-    if (ref && ref.lot && l.lot && ref.lot !== l.lot) throw new Error(`ligne ${l.lineNo} : lot ${l.lot} préparé au lieu du lot ${ref.lot} demandé`);
-    lines.push({ sku, lot: (ref?.lot ?? l.lot) ?? undefined, qty: l.qty });
+    if (!ref) {
+      const p = await productForCode(db, locationId, l.code);
+      if (!p) throw new Error(`ligne ${l.lineNo} : article inconnu « ${l.code} »`);
+      ref = sent.lines.find((x) => x.sku === p.sku && (served.get(x.shipmentLineId!)?.qty ?? 0) < x.qty
+        && (lotPolicy === 'depot' || !l.lot || !x.lot || x.lot === l.lot));
+      if (!ref) throw new Error(`ligne ${l.lineNo} : ${p.sku}${l.lot ? ` lot ${l.lot}` : ''} n'est pas sur ce bon de livraison`);
+    }
+    if (lotPolicy === 'erp' && ref.lot && l.lot && ref.lot !== l.lot) throw new Error(`ligne ${l.lineNo} : lot ${l.lot} préparé au lieu du lot ${ref.lot} demandé`);
+    const cur = served.get(ref.shipmentLineId!) ?? { ref, qty: 0, lots: [] };
+    cur.qty += l.qty;
+    cur.lots.push({ lot: l.lot ?? (lotPolicy === 'depot' ? null : ref.lot), qty: l.qty });
+    served.set(ref.shipmentLineId!, cur);
   }
-  await confirmShipment(db, r.shipment, { lines, shippedOn: r.preparedOn ?? undefined });
+  for (const v of served.values()) {
+    if (v.qty > v.ref.qty + 1e-9) throw new Error(`${v.ref.sku} (ligne ${v.ref.lineRef}) : ${v.qty} préparé pour ${v.ref.qty} demandé`);
+  }
+  const lines = [...served.values()].map((v) => ({ sku: v.ref.sku, lot: v.ref.lot ?? undefined, qty: v.qty }));
+  const actual = lotPolicy === 'depot' ? new Map([...served].map(([id, v]) => [id, v.lots])) : undefined;
+  await confirmShipment(db, r.shipment, { lines, shippedOn: r.preparedOn ?? undefined }, actual);
   const gaps = (await db.query<{ sku: string; lot: string | null; qty_requested: string; qty_shipped: string; gap_reason: string }>(
     `SELECT p.sku, lo.code AS lot, sl.qty_requested, sl.qty_shipped, sl.gap_reason
      FROM shipment_lines sl JOIN sales_order_lines ol ON ol.id = sl.order_line_id JOIN products p ON p.id = ol.product_id
      LEFT JOIN lots lo ON lo.id = sl.lot_id WHERE sl.shipment_id = $1 AND sl.gap_action IS NOT NULL ORDER BY ol.seq`, [s.id])).rows;
-  if (!gaps.length) return { status: 'processed', detail: `${r.shipment} confirmé, tout est parti` };
-  return { status: 'discrepancy', detail: `${r.shipment} confirmé avec écart : ` + gaps.map((g) =>
-    `${g.sku}${g.lot ? ` lot ${g.lot}` : ''} ${Number(g.qty_shipped)}/${Number(g.qty_requested)} (${g.gap_reason})`).join(' ; ') };
+  const notes = (await db.query<{ sku: string; note: string }>(
+    `SELECT p.sku, x.note FROM shipment_line_lots x JOIN shipment_lines sl ON sl.id = x.shipment_line_id
+     JOIN sales_order_lines ol ON ol.id = sl.order_line_id JOIN products p ON p.id = ol.product_id
+     WHERE sl.shipment_id = $1 AND x.note IS NOT NULL ORDER BY ol.seq`, [s.id])).rows;
+  if (!gaps.length && !notes.length) return { status: 'processed', detail: `${r.shipment} confirmé, tout est parti` };
+  const parts = [
+    ...gaps.map((g) => `${g.sku}${g.lot ? ` lot ${g.lot}` : ''} ${Number(g.qty_shipped)}/${Number(g.qty_requested)} (${g.gap_reason})`),
+    ...notes.map((n) => `${n.sku} : ${n.note}`),
+  ];
+  return { status: 'discrepancy', detail: `${r.shipment} confirmé avec écart : ${parts.join(' ; ')}` };
 }
 
 async function applyTracking(db: pg.PoolClient, locationId: string, messageId: string, parcels: TrackingReport[]): Promise<ItemOutcome> {
   const s = await shipmentAt(db, locationId, parcels[0]!.shipment);
   for (const p of parcels) {
-    await db.query(`INSERT INTO shipment_parcels (brand_id, shipment_id, carrier, tracking, message_id) VALUES (app_brand(), $1, $2, $3, $4)
-                    ON CONFLICT DO NOTHING`, [s.id, p.carrier, p.tracking, messageId]);
+    const dup = (await db.query('SELECT 1 FROM shipment_parcels WHERE shipment_id = $1 AND carrier = $2 AND tracking IS NOT DISTINCT FROM $3',
+      [s.id, p.carrier, p.tracking])).rowCount;
+    if (dup) continue;
+    await db.query(`INSERT INTO shipment_parcels (brand_id, shipment_id, carrier, tracking, weight_kg, cod_amount, message_id)
+                    VALUES (app_brand(), $1, $2, $3, $4, $5, $6)`, [s.id, p.carrier, p.tracking, p.weightKg ?? null, p.codAmount ?? null, messageId]);
   }
+  const first = parcels.find((p) => p.tracking) ?? parcels[0]!;
   await db.query('UPDATE shipments SET carrier = COALESCE(carrier, $2), tracking = COALESCE(tracking, $3) WHERE id = $1',
-    [s.id, parcels[0]!.carrier, parcels[0]!.tracking]);
-  return { status: 'processed', detail: `${parcels.length} colis enregistré(s) sur ${parcels[0]!.shipment}` };
+    [s.id, first.carrier, first.tracking]);
+  const cod = parcels.reduce((t, p) => t + (p.codAmount ?? 0), 0);
+  return { status: 'processed', detail: `${parcels.length} envoi(s) sur ${parcels[0]!.shipment}`
+    + `${parcels.some((p) => p.tracking) ? '' : ', sans n° de suivi (messagerie)'}${cod ? `, contre-remboursement ${cod.toFixed(2)} €` : ''}` };
 }
 
 // ---------------------------------------------------------------- Rapprochement de stock

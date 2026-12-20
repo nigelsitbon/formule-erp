@@ -201,3 +201,4 @@ select.app-cell { appearance: auto; }
 .app-entry--po .app-entry__head, .app-entry--po .app-entry__row { grid-template-columns: minmax(130px, 1.2fr) minmax(160px, 2.4fr) 90px 110px 110px 110px 32px; }
 .app-receive { border: 1px solid var(--line); border-radius: 8px; padding: var(--space-3); margin: 0; display: flex; flex-direction: column; gap: var(--space-3); }
 .app-receive legend { padding: 0 var(--space-2); }
+.app-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: var(--space-4); }

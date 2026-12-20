@@ -26,6 +26,7 @@ const connectorInput = z.object({
   settings: transportSettings.default({}),
   secretRef: z.string().regex(/^[A-Z][A-Z0-9_]{2,63}$/, 'Nom de variable d’environnement : majuscules, chiffres, _').nullable().optional(),
   everyMinutes: z.number().int().min(10).max(1440).default(60),
+  lotPolicy: z.enum(['erp', 'depot']).default('erp'),
   active: z.boolean().default(true),
 });
 
@@ -37,7 +38,7 @@ export function registerLogistics(app: FastifyInstance, { ctx, need }: Guards) {
 
   app.get('/logistics/connectors', { preHandler: need('view', 'stock', 'settings') }, async (req) =>
     withContext(ctx(req), async (db) => (await db.query(
-      `SELECT l.code AS location, l.name AS location_name, c.adapter, c.transport, c.settings, c.secret_ref, c.every_minutes, c.active,
+      `SELECT l.code AS location, l.name AS location_name, c.adapter, c.transport, c.settings, c.secret_ref, c.every_minutes, c.active, c.lot_policy,
               c.last_run_at, c.last_error,
               (SELECT COUNT(*) FROM integration_messages m WHERE m.location_id = l.id AND m.status = 'error')::int AS files_in_error,
               (SELECT COUNT(*) FROM integration_messages m WHERE m.location_id = l.id AND m.direction = 'out' AND m.status = 'queued')::int AS files_waiting
@@ -56,12 +57,13 @@ export function registerLogistics(app: FastifyInstance, { ctx, need }: Guards) {
     return withContext(ctx(req), async (db) => {
       const id = await warehouse(db, loc(req));
       const r = (await db.query<{ id: string }>(
-        `INSERT INTO warehouse_connectors (brand_id, location_id, adapter, transport, settings, secret_ref, every_minutes, active)
-         VALUES (app_brand(), $1, $2, $3, $4, $5, $6, $7)
+        `INSERT INTO warehouse_connectors (brand_id, location_id, adapter, transport, settings, secret_ref, every_minutes, active, lot_policy)
+         VALUES (app_brand(), $1, $2, $3, $4, $5, $6, $7, $8)
          ON CONFLICT (brand_id, location_id) DO UPDATE SET adapter = EXCLUDED.adapter, transport = EXCLUDED.transport,
-           settings = EXCLUDED.settings, secret_ref = EXCLUDED.secret_ref, every_minutes = EXCLUDED.every_minutes, active = EXCLUDED.active
-         RETURNING id`, [id, b.adapter, b.transport, JSON.stringify(b.settings), b.secretRef ?? null, b.everyMinutes, b.active])).rows[0]!;
-      await audit(db, 'warehouse_connector', r.id, 'save', { location: loc(req), adapter: b.adapter, transport: b.transport, active: b.active });
+           settings = EXCLUDED.settings, secret_ref = EXCLUDED.secret_ref, every_minutes = EXCLUDED.every_minutes, active = EXCLUDED.active,
+           lot_policy = EXCLUDED.lot_policy
+         RETURNING id`, [id, b.adapter, b.transport, JSON.stringify(b.settings), b.secretRef ?? null, b.everyMinutes, b.active, b.lotPolicy])).rows[0]!;
+      await audit(db, 'warehouse_connector', r.id, 'save', { location: loc(req), adapter: b.adapter, transport: b.transport, active: b.active, lotPolicy: b.lotPolicy });
       return { location: loc(req), ...b };
     });
   });

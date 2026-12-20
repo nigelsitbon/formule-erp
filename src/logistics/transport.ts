@@ -1,6 +1,7 @@
 import { mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
+import { decodeFile } from './format.js';
 
 // Comment les fichiers vont et viennent entre l'ERP et le dépôt. Le traducteur ne sait rien du transport, et inversement.
 //
@@ -49,7 +50,7 @@ function folder(s: TransportSettings): Transport {
       await mkdir(inDir, { recursive: true });
       return (await readdir(inDir, { withFileTypes: true })).filter((f) => f.isFile() && !f.name.startsWith('.')).map((f) => f.name).sort();
     },
-    get: (name) => readFile(path.join(inDir, safeName(name)), 'utf8'),
+    get: async (name) => decodeFile(await readFile(path.join(inDir, safeName(name)))),
     async archive(name) {
       await mkdir(archiveDir, { recursive: true });
       await rename(path.join(inDir, safeName(name)), path.join(archiveDir, `${new Date().toISOString().slice(0, 10)}_${name}`));
